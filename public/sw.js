@@ -7,7 +7,7 @@
 //
 // // Bump this when cache behavior changes. The separate content-addressed Wine
 // filesystem cache is deliberately preserved across worker updates.
-const CACHE = "exebrowser-shell-v4";
+const CACHE = "exebrowser-shell-v5";
 const ROOT_ZIP_PATH = "/api/fs/fullWine1.7.55-v8.zip";
 const ROOT_MANIFEST_PATH = "/fs-parts/manifest.json";
 const OFFLINE_URL = "/offline/index.html";
@@ -142,25 +142,24 @@ self.addEventListener("fetch", event => {
   if (req.headers.has("range")) return;
 
   const cachePromise = caches.open(CACHE);
-  let wasCached = false;
   const responsePromise = cachePromise.then(async cache => {
     const cached = await cache.match(req);
-    if (cached) {
-      wasCached = true;
-      return cached;
+    const cacheControl = cached && (cached.headers.get("Cache-Control") || "");
+    // Long-lived immutable assets are cache-first. Short-lived app code and
+    // documents are network-first so a deployment is never pinned stale.
+    if (cached && /immutable|max-age=31536000/i.test(cacheControl)) return cached;
+    try {
+      const response = await fetch(req);
+      if (response.ok && response.type === "basic" &&
+          !/no-store/i.test(response.headers.get("Cache-Control") || "")) {
+        await cache.put(req, response.clone());
+      }
+      return response;
+    } catch (error) {
+      if (cached) return cached;
+      throw error;
     }
-    return fetch(req);
   });
-
-  // Register background caching synchronously with the fetch event, while the
-  // event is still dispatching. The response itself need not wait for disk IO.
-  event.waitUntil(responsePromise.then(async response => {
-    if (!wasCached && response.ok && response.type === "basic" &&
-        !/no-store/i.test(response.headers.get("Cache-Control") || "")) {
-      const cache = await cachePromise;
-      await cache.put(req, response.clone());
-    }
-  }).catch(() => {}));
 
   event.respondWith(responsePromise.catch(async error => {
     if (req.mode === "navigate") {
