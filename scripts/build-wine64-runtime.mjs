@@ -140,7 +140,8 @@ async function writeChunked(name, sources, expectedTotal = null) {
       totalBytes,
       chunkBytes: CHUNK_BYTES,
       sha256: wholeDigest,
-      parts: names
+      parts: names,
+      partSizes: finalParts.map(part => part.size)
     };
     await writeFile(path.join(OUT, name + ".manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
     console.log("Built " + name + ": " + totalBytes.toLocaleString() + " bytes in " + names.length + " parts (sha256 " + wholeDigest + ").");
