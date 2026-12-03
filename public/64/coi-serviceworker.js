@@ -138,6 +138,40 @@ if (typeof window === 'undefined') {
         });
     }
 
+    async function cachedRangeResponse(request) {
+        const range = request.headers.get("Range");
+        const keyUrl = new URL(request.url);
+        keyUrl.searchParams.set("__bw64_range", range);
+        const key = new Request(keyUrl.href, { method: "GET" });
+        const cache = await caches.open("boxedwine64-range-cache-v1");
+        const cached = await cache.match(key);
+        function asPartial(response) {
+            const headers = new Headers({
+                "Content-Type": response.headers.get("Content-Type") || "application/octet-stream",
+                "Content-Length": response.headers.get("Content-Length") || "",
+                "Content-Range": response.headers.get("X-BW64-Content-Range") || "",
+                "Accept-Ranges": "bytes",
+                "Cross-Origin-Resource-Policy": "same-origin"
+            });
+            return addIsolationHeaders(new Response(response.body, { status: 206, headers }));
+        }
+        if (cached) return asPartial(cached);
+        const response = await fetch(request);
+        if (response.status === 206) {
+            const contentRange = response.headers.get("Content-Range");
+            if (contentRange) {
+                const bytes = await response.clone().arrayBuffer();
+                const storedHeaders = new Headers({
+                    "Content-Type": response.headers.get("Content-Type") || "application/octet-stream",
+                    "Content-Length": String(bytes.byteLength),
+                    "X-BW64-Content-Range": contentRange
+                });
+                await cache.put(key, new Response(bytes, { status: 200, headers: storedHeaders }));
+            }
+        }
+        return addIsolationHeaders(response);
+    }
+
     self.addEventListener("fetch", function (event) {
         const request = event.request;
         if (request.method !== "GET" || new URL(request.url).origin !== self.location.origin) return;
@@ -147,6 +181,20 @@ if (typeof window === 'undefined') {
             event.respondWith(assembleWasm64().then(addIsolationHeaders).catch(error => {
                 console.error("Boxedwine64 WASM assembly failed:", error);
                 return new Response("Boxedwine64 WASM unavailable: " + error.message, {
+                    status: 503,
+                    headers: { "Content-Type": "text/plain; charset=utf-8" }
+                });
+            }));
+            return;
+        }
+
+        // Cache individual byte ranges from the lazy Wine ZIP. Cache API cannot
+        // store native 206 responses, so each range is stored as a synthetic 200
+        // under a range-specific key and reconstructed as 206 on a cache hit.
+        if (request.headers.has("Range")) {
+            event.respondWith(cachedRangeResponse(request).catch(error => {
+                console.error("Boxedwine64 range fetch failed:", error);
+                return new Response("Wine filesystem range unavailable: " + error.message, {
                     status: 503,
                     headers: { "Content-Type": "text/plain; charset=utf-8" }
                 });
