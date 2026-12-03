@@ -86,7 +86,27 @@ await script(asset("jszip"));installPersistentDisk(d);await script(asset("browse
 const params=["root=fullWine1.7.55-v8","app=userapp.zip","p="+encodeURIComponent(d.entry.replace(/\//g,"\\")),"auto=true","sound=true","bpp=32"].join("&");
 const setup="\nConfig.isRunningInline=true;Config.storageMode="LOCAL_STORAGE";Config.locateRootBaseUrl='/api/fs/';Config.locateAppBaseUrl='/boxedwine/apps/';Config.locateOverlayBaseUrl='/boxedwine/apps/';Config.urlParams="+JSON.stringify(params)+";Module.canvas=document.getElementById('canvas');Module.print=function(t){window.__exeBrowserLog(String(t))};Module.printErr=function(t){window.__exeBrowserLog(String(t),'warn')};Module.setStatus=function(t){if(t)window.__exeBrowserStatus(t)};Module.wasmBinary=window.__ebWasm.buffer.slice(window.__ebWasm.byteOffset,window.__ebWasm.byteOffset+window.__ebWasm.byteLength);Module.locateFile=function(p){return p.endsWith('.wasm')?"+JSON.stringify(wasmURL)+":p};window.__BoxedwineModule=Module;window.__BoxedwineConfig=Config;";
 const shellSource=new TextDecoder("utf-8").decode(d.shell);const configDecl=/\b(?:let|const|var)\s+Config\s*=/;const exposedShell=configDecl.test(shellSource)?shellSource.replace(configDecl,"var Config = window.Config ="):("var Config = window.Config = {};\n"+shellSource);inline(exposedShell+";window.Config=Config;"+setup);if(!window.__BoxedwineConfig)throw Error("Boxedwine shell did not expose its configuration");
-$("empty").classList.add("hidden");log("Starting embedded Boxedwine…");await script(asset("emulator"));$("run").disabled=false;$("status").textContent="Wine initialized";$("run").onclick=()=>location.reload();$("fullscreen").onclick=()=>document.fullscreenElement?document.exitFullscreen?.():$("screenPanel").requestFullscreen?.();$("clear").onclick=()=>$("logOutput").textContent="";if(cfg.status===false)$("status").classList.add("hidden");
+$("empty").classList.add("hidden");log("Starting embedded Boxedwine…");await script(asset("emulator"));
+function repairEmulatorMouse(){
+ const B=window.Browser,c=$("canvas");if(!B||typeof B.calculateMouseEvent!=="function"||!c)return false;
+ const original=B.calculateMouseEvent.bind(B);let vx=Math.round(c.width/2),vy=Math.round(c.height/2),lastX=null,lastY=null;
+ const clamp=(v,max)=>Math.max(0,Math.min(Math.max(0,max-1),v));
+ function seed(e){const r=c.getBoundingClientRect();if(e&&Number.isFinite(e.clientX)&&r.width&&r.height){vx=clamp((e.clientX-r.left)*c.width/r.width,c.width);vy=clamp((e.clientY-r.top)*c.height/r.height,c.height)}else{vx=clamp(B.mouseX||c.width/2,c.width);vy=clamp(B.mouseY||c.height/2,c.height)}}
+ c.addEventListener("pointermove",e=>{if(!B.pointerLock){const r=c.getBoundingClientRect();if(r.width&&r.height){lastX=clamp((e.clientX-r.left)*c.width/r.width,c.width);lastY=clamp((e.clientY-r.top)*c.height/r.height,c.height)}}},{passive:true});
+ document.addEventListener("pointerlockchange",()=>{if(document.pointerLockElement===c){seed();B.mouseX=vx;B.mouseY=vy;if(window.SDL){SDL.mouseX=vx;SDL.mouseY=vy}}else{lastX=lastY=null}});
+ B.calculateMouseEvent=function(e){
+  if(!B.pointerLock){original(e);if(Number.isFinite(B.mouseX))vx=clamp(B.mouseX,c.width);if(Number.isFinite(B.mouseY))vy=clamp(B.mouseY,c.height);return}
+  if(e.type!=="mousemove"){B.mouseMovementX=B.mouseMovementY=0;return}
+  const dx=Number(e.movementX??e.mozMovementX??e.webkitMovementX)||0,dy=Number(e.movementY??e.mozMovementY??e.webkitMovementY)||0;
+  vx=clamp(vx+dx,c.width);vy=clamp(vy+dy,c.height);B.mouseMovementX=dx;B.mouseMovementY=dy;B.mouseX=vx;B.mouseY=vy;
+  if(window.SDL){SDL.mouseX=vx;SDL.mouseY=vy}
+ };
+ if(lastX!==null){B.mouseX=lastX;B.mouseY=lastY}
+ log("Emulator cursor coordinate bridge installed.");
+ return true;
+}
+if(!repairEmulatorMouse())setTimeout(()=>repairEmulatorMouse(),0);
+$("run").disabled=false;$("status").textContent="Wine initialized";$("run").onclick=()=>location.reload();$("fullscreen").onclick=()=>document.fullscreenElement?document.exitFullscreen?.():$("screenPanel").requestFullscreen?.();$("clear").onclick=()=>$("logOutput").textContent="";if(cfg.status===false)$("status").classList.add("hidden");
 }catch(e){$("status").textContent="Startup failed";$("empty").textContent="Could not start. See console.";log(e.stack||e,true)}})();
 }
 async function exportSingleHTML({files,entry,options={}}){
