@@ -1904,20 +1904,6 @@
     saveFiles: () => persistWineLayers("manual"),
     exportStagedZip,
     exportStagedExe,
-    exportStandalone() {
-      if (!state.booted) {
-        return Promise.reject(new Error("Boot the 32-bit Wine runtime once first, then export. This prepares the cached Wine filesystem."));
-      }
-      if (!window.ExeBrowserSingleFile) {
-        return Promise.reject(new Error("Standalone exporter did not load. Reload the page and try again."));
-      }
-      return window.ExeBrowserSingleFile.exportSingleHTML({
-        stagedFiles: state.stagedFiles,
-        pickedExe: state.pickedExe,
-        variant: state.selectedVariant,
-        log: (message, level) => log(message, level === "error" ? "error" : level === "warn" ? "warn" : "info")
-      });
-    },
     exportSingleHTML(options) {
       if (state.selectedVariant !== "default") throw new Error("Standalone HTML export currently supports Wine 1.7.55 (default) only.");
       if (!window.ExeBrowserSingleFile) throw new Error("Standalone exporter is not loaded yet.");
