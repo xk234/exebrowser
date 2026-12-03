@@ -92,9 +92,17 @@
         <button type="button" class="appbtn" data-prog="iexplore.exe"><span class="ico">🌐</span>IE</button>
         <button type="button" class="appbtn" data-prog="oleview.exe"><span class="ico">🔎</span>oleview</button>
       </div>
-      <span class="appshint">first launch downloads the rootfs once; later switches are instant (no reload). Builtins (Notepad…Minesweeper) add no download. <b>Experimental</b> apps may not render yet.</span>
+      <span class="appshint">the 64-bit runtime and small system layer are cached for offline use; Wine DLLs load on demand as needed. Later launches reuse cached data. <b>Experimental</b> apps may not render yet.</span>
     </div>
+    <div id="myAppsRow" class="approw" hidden>
+      <span class="applbl">My apps</span>
+      <div id="myApps" class="approw"></div>
+    </div>
+    <div id="exeChooser" class="approw" hidden></div>
     <div id="toolbar">
+      <label class="tbhint" for="exeArgs">EXE arguments</label>
+      <input id="exeArgs" type="text" placeholder="Optional command-line arguments" style="max-width:22em">
+
       <button type="button" onclick="window.downloadSavedFiles && window.downloadSavedFiles()">⤓ Download my files</button>
       <span class="tbhint">zips your saved files (Z:\home\username + Documents/Desktop) — save from the app first</span>
       <!-- Upload-your-own .exe: write the picked file into the sandbox and run it.
