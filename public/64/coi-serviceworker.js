@@ -33,8 +33,8 @@ if (typeof window === 'undefined') {
         }
     });
 
-    const BW64_CACHE = "boxedwine64-offline-v2";
-    const BW64_MANIFEST_CACHE = "boxedwine64-manifests-v2";
+    const BW64_CACHE = "boxedwine64-offline-v3";
+    const BW64_MANIFEST_CACHE = "boxedwine64-manifests-v3";
 
     function addIsolationHeaders(response) {
         if (!response || response.status === 0) return response;
@@ -69,10 +69,10 @@ if (typeof window === 'undefined') {
         return response.json();
     }
 
-    async function assembleWasm64() {
+    async function assembleWasm64(requestUrl) {
         const manifestUrl = new URL("boxedwine64.wasm.manifest.json", self.registration.scope).href;
         const manifest = await readManifest(manifestUrl);
-        const requestedHash = new URL(self.location.href).searchParams.get("v");
+        const requestedHash = new URL(requestUrl).searchParams.get("v");
         // Emscripten's locateFile() supplies the JS-pinned wasm hash as ?v=.
         // Refuse to instantiate a different manifest's binary if caches/CDN
         // ever hand us a mixed deployment.
@@ -151,7 +151,7 @@ if (typeof window === 'undefined') {
         const keyUrl = new URL(request.url);
         keyUrl.searchParams.set("__bw64_range", range);
         const key = new Request(keyUrl.href, { method: "GET" });
-        const cache = await caches.open("boxedwine64-range-cache-v2");
+        const cache = await caches.open("boxedwine64-range-cache-v3");
         const cached = await cache.match(key);
         function asPartial(response) {
             const headers = new Headers({
@@ -186,7 +186,7 @@ if (typeof window === 'undefined') {
         const url = new URL(request.url);
 
         if (url.pathname === new URL("boxedwine64.wasm", self.registration.scope).pathname) {
-            event.respondWith(assembleWasm64().then(addIsolationHeaders).catch(error => {
+            event.respondWith(assembleWasm64(request.url).then(addIsolationHeaders).catch(error => {
                 console.error("Boxedwine64 WASM assembly failed:", error);
                 return new Response("Boxedwine64 WASM unavailable: " + error.message, {
                     status: 503,
