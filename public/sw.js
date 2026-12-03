@@ -37,7 +37,10 @@
 // other exebrowser-* cache, so an old shell can never outlive the code that
 // filled it. Without the bump, installed users keep the previous worker and
 // none of this ships to the people it was written for.
-const CACHE = "exebrowser-shell-v2";
+const CACHE = "exebrowser-shell-v3";
+const FILESYSTEM_CACHE = "exebrowser-filesystem-v1";
+const ROOT_ZIP_PATH = "/api/fs/fullWine1.7.55-v8.zip";
+const ROOT_MANIFEST_PATH = "/fs-parts/manifest.json";
 const OFFLINE_URL = "/offline/index.html";
 
 self.addEventListener("install", event => {
@@ -57,14 +60,83 @@ self.addEventListener("activate", event => {
   );
 });
 
+async function prepareRootZip() {
+  const cache = await caches.open(FILESYSTEM_CACHE);
+  const manifestResponse = await fetch(ROOT_MANIFEST_PATH);
+  if (!manifestResponse.ok) throw new Error("Wine filesystem manifest unavailable (HTTP " + manifestResponse.status + ").");
+  const manifest = await manifestResponse.json();
+  if (manifest.version !== 1 || !Array.isArray(manifest.parts) || !manifest.parts.length ||
+      !Number.isSafeInteger(manifest.size) || manifest.size <= 0) {
+    throw new Error("Wine filesystem manifest is invalid.");
+  }
+
+  // Cache one bounded part at a time; completed parts survive reloads.
+  for (const part of manifest.parts) {
+    if (!part || typeof part.name !== "string" || !/^[a-zA-Z0-9._-]+\.bin$/.test(part.name) ||
+        !Number.isSafeInteger(part.size) || part.size <= 0) {
+      throw new Error("Wine filesystem manifest contains an invalid part.");
+    }
+    const partUrl = new URL("/fs-parts/" + part.name, self.location.origin).href;
+    if (await cache.match(partUrl)) continue;
+    const response = await fetch(partUrl);
+    if (!response.ok) throw new Error("Could not download " + part.name + " (HTTP " + response.status + ").");
+    const declared = Number(response.headers.get("Content-Length"));
+    if (declared && declared !== part.size) throw new Error("Incorrect size for " + part.name + ".");
+    await cache.put(partUrl, response);
+  }
+
+  const headers = new Headers({
+    "Content-Type": "application/zip",
+    "Content-Length": String(manifest.size),
+    "Cache-Control": "no-store"
+  });
+  let index = 0, reader = null, total = 0;
+  return new Response(new ReadableStream({
+    async pull(controller) {
+      try {
+        while (!reader) {
+          if (index >= manifest.parts.length) {
+            if (total !== manifest.size) throw new Error("Assembled ZIP size does not match its manifest.");
+            controller.close();
+            return;
+          }
+          const part = manifest.parts[index++];
+          const partUrl = new URL("/fs-parts/" + part.name, self.location.origin).href;
+          const response = await cache.match(partUrl);
+          if (!response || !response.body) throw new Error("A cached filesystem part is missing: " + part.name);
+          reader = response.body.getReader();
+        }
+        const item = await reader.read();
+        if (item.done) {
+          reader = null;
+          return this.pull(controller);
+        }
+        total += item.value.byteLength;
+        controller.enqueue(item.value);
+      } catch (error) {
+        controller.error(error);
+      }
+    }
+  }), { status: 200, headers });
+}
+
 self.addEventListener("fetch", event => {
   const req = event.request;
-  if (req.method !== "GET" || req.mode !== "navigate") return;
-
+  if (req.method !== "GET") return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  if (/^\/(64|apps|api)\//.test(url.pathname)) return;
 
+  // Inline Boxedwine loading uses asynchronous XHR; synchronous XHR bypasses SW.
+  if (url.pathname === ROOT_ZIP_PATH) {
+    event.respondWith(prepareRootZip().catch(error => new Response(
+      "Wine filesystem unavailable: " + error.message,
+      { status: 503, headers: { "Content-Type": "text/plain; charset=utf-8" } }
+    )));
+    return;
+  }
+
+  if (req.mode !== "navigate") return;
+  if (/^\/(64|apps|api)\//.test(url.pathname)) return;
   event.respondWith(
     fetch(req).catch(() =>
       caches.match(OFFLINE_URL).then(hit => hit || new Response(
