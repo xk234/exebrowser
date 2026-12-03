@@ -20,17 +20,9 @@
   "use strict";
 
   // ─── Wine variants ─────────────────────────────────────────────────────
-  // Each variant bundles a Boxedwine runtime build + a Wine root + optional
-  // overlay. Two loading modes:
-  //   ondemand : large root range-fetched lazily as DLLs are needed (the
-  //              boxedwine.org Win32 model). Requires a same-origin proxy that
-  //              honors Range requests; browserfs.boxedwine.js was patched to
-  //              hardcode fetches to /api/fs/.
-  //   inline   : whole root zip downloaded up-front (the 16-bit model + the
-  //              older 18R2 build). Smaller roots make this viable.
-  // The runtime base controls which boxedwine.js/.wasm/shell.js the page loads.
-  // Variants that need the patched browserfs use runtime "default"; others
-  // (18R2, win3x) ship their own runtime under /boxedwine/build/<name>/.
+  // The default Win32 root is delivered as static chunks and assembled by the
+  // service worker. It is loaded inline so BrowserFS never needs synchronous
+  // range XHR (which a service worker cannot intercept). 18R2 remains bundled.
   const WINE_VARIANTS = {
     default: {
       label: "Wine 1.7.55 — Win32 (default, cached filesystem)",
@@ -40,22 +32,6 @@
       rootBasename: "fullWine1.7.55-v8",
       overlayBaseUrl: "/boxedwine/apps/",
       overlayBasename: "wine1.7.55-v8-min-online",
-    },
-    gecko: {
-      label: "Wine 1.7.55 — Win32 + Gecko MSI bundled",
-      runtimeBase: "/boxedwine/build/default/",
-      loadMode: "ondemand",
-      rootBaseUrl: "/api/fs/",
-      rootBasename: "fullWine1.7.55-v8",
-      overlayBaseUrl: "/api/overlay/",
-      overlayBasename: "wine1.7.55-v8-with-gecko",
-    },
-    win3x: {
-      label: "Wine 3.1 — Win3.x 16-bit only (inline, 20 MB)",
-      runtimeBase: "/boxedwine/build/default/",
-      loadMode: "inline",
-      rootBaseUrl: "/api/fs/",
-      rootBasename: "minWine31v6",
     },
     r18: {
       label: "Boxedwine 18R2 (experimental, inline, 19 MB)",
