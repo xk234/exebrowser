@@ -3,6 +3,6 @@
   "private": true,
   "version": "1.0.0",
   "scripts": {
-    "build": "node scripts/chunk-wine-root.mjs"
+    "build": "node scripts/chunk-wine-root.mjs && node scripts/build-wine64-runtime.mjs"
   }
 }
