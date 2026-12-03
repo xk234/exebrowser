@@ -1,17 +1,11 @@
 #!/usr/bin/env node
-// Download and split the BoxedWine root ZIP into Cloudflare Pages-safe files.
+// Stream the BoxedWine root ZIP into Cloudflare Pages-safe static parts.
 // Usage: node scripts/chunk-wine-root.mjs [source-url]
-// Output: public/fs-parts/fullWine1.7.55-v8.part-000.bin, ...
-//         public/fs-parts/manifest.json
-//
-// Keep each part below Pages' 25 MiB individual asset limit. The default is
-// 20 MiB to leave comfortable headroom. This script streams the download and
-// never holds the entire 50+ MiB ZIP in memory.
+// Output: public/fs-parts/*.part-NNN.bin and manifest.json
 
 import { createWriteStream } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
+import { once } from "node:events";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,8 +17,8 @@ const SOURCE = process.argv[2] ||
   `https://www.boxedwine.org/boxedwine/fs/${FILE_NAME}.zip`;
 const PART_SIZE = 20 * 1024 * 1024;
 
-function hashBuffer(buffer) {
-  return createHash("sha256").update(buffer).digest("hex");
+async function writeChunk(stream, bytes) {
+  if (!stream.write(bytes)) await once(stream, "drain");
 }
 
 async function main() {
@@ -39,40 +33,66 @@ async function main() {
   await mkdir(OUT_DIR, { recursive: true });
 
   const reader = response.body.getReader();
+  const fullHash = createHash("sha256");
   const parts = [];
-  let pending = Buffer.alloc(0);
   let total = 0;
   let index = 0;
+  let partBytes = 0;
+  let partHash = createHash("sha256");
+  let stream = null;
 
-  async function writePart(buffer) {
+  async function openPart() {
     const name = `${FILE_NAME}.part-${String(index).padStart(3, "0")}.bin`;
-    const target = path.join(OUT_DIR, name);
-    await pipeline(Readable.from(buffer), createWriteStream(target));
+    stream = createWriteStream(path.join(OUT_DIR, name));
+    partBytes = 0;
+    partHash = createHash("sha256");
+    return name;
+  }
+
+  let partName = await openPart();
+
+  async function closePart() {
+    stream.end();
+    await once(stream, "finish");
     parts.push({
-      name,
-      size: buffer.length,
-      sha256: hashBuffer(buffer),
-      offset: total - buffer.length
+      name: partName,
+      size: partBytes,
+      offset: total - partBytes,
+      sha256: partHash.digest("hex")
     });
-    console.log(`Wrote ${name} (${(buffer.length / 1048576).toFixed(2)} MiB)`);
+    console.log(`Wrote ${partName} (${(partBytes / 1048576).toFixed(2)} MiB)`);
     index++;
   }
 
   while (true) {
     const { value, done } = await reader.read();
     if (done) break;
-    const next = Buffer.from(value);
-    total += next.length;
-    pending = pending.length ? Buffer.concat([pending, next]) : next;
+    let cursor = 0;
+    while (cursor < value.length) {
+      const room = PART_SIZE - partBytes;
+      const take = Math.min(room, value.length - cursor);
+      const piece = Buffer.from(value.subarray(cursor, cursor + take));
+      await writeChunk(stream, piece);
+      fullHash.update(piece);
+      partHash.update(piece);
+      partBytes += take;
+      total += take;
+      cursor += take;
 
-    while (pending.length >= PART_SIZE) {
-      const part = pending.subarray(0, PART_SIZE);
-      await writePart(part);
-      pending = pending.subarray(PART_SIZE);
+      if (partBytes === PART_SIZE) {
+        await closePart();
+        partName = await openPart();
+      }
     }
   }
 
-  if (pending.length) await writePart(pending);
+  if (partBytes > 0) {
+    await closePart();
+  } else if (stream) {
+    stream.destroy();
+    await rm(path.join(OUT_DIR, partName), { force: true });
+  }
+
   if (!parts.length) throw new Error("The source returned an empty file.");
   if (expectedLength !== null && total !== expectedLength) {
     throw new Error(`Incomplete download: received ${total} of ${expectedLength} bytes.`);
@@ -83,19 +103,9 @@ async function main() {
     file: `${FILE_NAME}.zip`,
     size: total,
     partSize: PART_SIZE,
-    sha256: null,
+    sha256: fullHash.digest("hex"),
     parts
   };
-
-  // The full-file hash is calculated from the parts in order without
-  // reassembling them into one large in-memory buffer.
-  const fullHash = createHash("sha256");
-  for (const part of parts) {
-    const { readFile } = await import("node:fs/promises");
-    fullHash.update(await readFile(path.join(OUT_DIR, part.name)));
-  }
-  manifest.sha256 = fullHash.digest("hex");
-
   await writeFile(path.join(OUT_DIR, "manifest.json"),
     JSON.stringify(manifest, null, 2) + "\n");
   console.log(`Done: ${total} bytes in ${parts.length} parts.`);
