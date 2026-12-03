@@ -104,6 +104,37 @@
     if (BASE === null) BASE = "./";
     if (BASE.length && !BASE.endsWith("/")) BASE += "/";
     var CHUNKED = param("chunked") === "1"; // fetch zips as <zip>.partNNN via manifest
+    // Lazy rootfs (M7): don't
+    // download wine64.zip (~196MB) up front — mount it FROM ITS URL. The C++
+    // side (source/io/fszipurl.cpp) fetches 512KB block ranges on demand with
+    // sync XHR on the guest worker threads (~55MB actually read for a boot =
+    // 65% less transfer, measured). glibc+prefix (~28MB) stay eager: they're
+    // small and hold the boot-critical loader bits. Validated: 13/13 local
+    // boots + in-session app switch + 4/4 live-on-Pages boots.
+    // DEFAULT since 2026-07-05 (?lazy=0 opts out): the flip criterion was
+    // green evidence across real browsers — lazy passes on Chrome 149/150/152
+    // (smoke + verifier), on a Docker replica of the CI config, and on live
+    // Pages across multiple deploys; the sole remaining red is the GitHub
+    // runner's own environment (see deploy-pages.yml — the gating smoke now
+    // certifies the ?lazy=0 escape hatch, and the non-gating lazy smoke
+    // remains as the runner monitor).
+    var LAZY = param("lazy") !== "0";
+    var wineZipArg = "wine64.zip"; // replaced by a bw64url: spec in lazy mode
+    // 32-bit Windows programs (M22): the i386 half of the same Debian wine
+    // build (tools/rootfs64/build-wine32-zip.py). ALWAYS mounted lazily from
+    // its URL when the site publishes it — a 64-bit-only session then only
+    // pays for the zip's central directory, and a 32-bit app pulls just the
+    // DLLs it loads. null = not published / disabled with ?wine32=0.
+    var WINE32_ZIP = "wine32.zip";
+    var wine32ZipArg = null;
+    // Developer/test hooks (M21):
+    //   ?extrazip=NAME.zip  mount one more SAME-ORIGIN zip (bare file name only)
+    //                       as the top overlay — e.g. guest test binaries.
+    //   ?elf=/path args     run a guest ELF directly instead of wine (raw kernel
+    //                       test: mixed 32/64-bit exec, syscall probes).
+    var EXTRA_ZIP = (param("extrazip") || "").replace(/[^A-Za-z0-9._-]/g, "");
+    if (!/\.zip$/i.test(EXTRA_ZIP)) EXTRA_ZIP = "";
+    var RAW_ELF = param("elf") ? decodeURIComponent(param("elf")) : "";
 
     // --- current run configuration ------------------------------------------
     // These describe the run being booted RIGHT NOW. The bare-page defaults come
@@ -151,7 +182,18 @@
             "HOME=" + PREFIX_HOME,
             "WINEPREFIX=" + PREFIX_WINE,
             "WINESERVER=" + WINESERVER64,
-            "WINEDLLPATH=/usr/lib/x86_64-linux-gnu/wine"
+            "WINEDLLPATH=/usr/lib/x86_64-linux-gnu/wine",
+            // Force wined3d's command stream SINGLE-THREADED (csmt=0). wined3d 8.0
+            // defaults CSMT on, which spawns a worker thread (wined3d_cs_run) and
+            // makes Present() submit to a queue + spin until the worker drains it.
+            // On our backend that worker never ran for the render process, so
+            // Present() busy-waited forever (no GL emitted). WINE_D3D_CONFIG is read
+            // directly by wined3d's DllMain (wined3d_main.c) and overrides the
+            // registry, so it takes effect even where the prefix's HKCU csmt value
+            // doesn't reach wined3d. With csmt=0 wined3d uses the inline st ops:
+            // Present runs glClear/glDrawArrays/SwapBuffers synchronously on the
+            // calling thread — no worker thread to wait on.
+            "WINE_D3D_CONFIG=csmt=0x0"
         ];
         // TEMP D3D bring-up: ?winedbg=<channels> sets WINEDEBUG for the reload
         // (?session=0) path so we can see loaddll/d3d failures. Remove before ship.
@@ -166,18 +208,28 @@
 
     // argv for running a Windows/guest program under wine64: [wine64, tok, ...].
     function wineProgArgv(prog) {
+        // Whitespace-separated, with "double quotes" grouping a token, so an
+        // imported app at C:\Apps\My App\x.exe (or an argument with spaces)
+        // survives intact.
         var argv = [WINE64];
-        (prog || "").split(/\s+/).forEach(function (tok) { if (tok.length) argv.push(tok); });
+        var re = /"([^"]*)"|(\S+)/g, m;
+        while ((m = re.exec(prog || "")) !== null) argv.push(m[1] !== undefined ? m[1] : m[2]);
         return argv;
     }
 
     // --- build the wine64 argv ----------------------------------------------
     function buildArguments() {
-        var args = ["-root", ROOT, "-zip", GLIBC_ZIP, "-zip", WINE_ZIP];
+        var args = ["-root", ROOT, "-zip", GLIBC_ZIP, "-zip", wineZipArg];
+        if (wine32ZipArg) args.push("-zip", wine32ZipArg);
         // The pre-booted prefix is a third overlay; mount it only when we'll use
         // it, so the bare --version / ?boot=1 paths stay byte-for-byte unchanged.
         if (USE_PREFIX) args.push("-zip", PREFIX_ZIP);
+        if (EXTRA_ZIP) args.push("-zip", EXTRA_ZIP);
         if (NOVIDEO) args.push("-novideo");
+        if (RAW_ELF) {
+            RAW_ELF.split(/\s+/).forEach(function (tok) { if (tok.length) args.push(tok); });
+            return args;
+        }
 
         if (DO_BOOT) {
             // Full prefix bring-up + wineserver handshake.
@@ -384,8 +436,55 @@
     var zipDownloads = null; // name -> Promise<Uint8Array>
     function neededZips() {
         var names = [GLIBC_ZIP, WINE_ZIP];
+        if (LAZY) names = [GLIBC_ZIP]; // wine64.zip mounts lazily from its URL
         if (USE_PREFIX) names.push(PREFIX_ZIP);
+        if (EXTRA_ZIP) names.push(EXTRA_ZIP);
         return names;
+    }
+
+    // Resolve the bw64url: spec for wine64.zip in lazy mode:
+    //   bw64url:<total>;<absUrl>|<size>;...
+    // Prefer the whole-file URL (local server, Range-capable); fall back to the
+    // split parts via the manifest (GitHub Pages). URLs are absolutized because
+    // the sync XHR runs on pthread workers whose base URL is not the page's.
+    function resolveLazyWineSpec() {
+        var w32 = param("wine32") === "0" ? Promise.resolve(null) :
+            lazySpecFor(WINE32_ZIP).catch(function () { return null; });
+        var w64 = LAZY ? lazySpecFor(WINE_ZIP) : Promise.resolve(null);
+        return Promise.all([w64, w32]).then(function (specs) {
+            if (specs[0]) {
+                wineZipArg = specs[0];
+                console.log("lazy rootfs: wine64.zip will mount on demand (" + specs[0].split(";").length + " field(s))");
+            }
+            wine32ZipArg = specs[1];
+            console.log(specs[1] ? "lazy rootfs: wine32.zip (32-bit programs) will mount on demand"
+                                 : "wine32.zip not available: 32-bit programs disabled");
+        });
+    }
+    function lazySpecFor(zipName) {
+        var abs = function (u) { return new URL(u, window.location.href).href; };
+        var wholeUrl = BASE + zipName;
+        var probe = CHUNKED ? Promise.reject(new Error("chunked")) :
+            fetch(wholeUrl, { method: "HEAD" }).then(function (r) {
+                if (!r.ok) throw new Error("HTTP " + r.status);
+                var len = Number(r.headers.get("Content-Length") || 0);
+                if (!len) throw new Error("no length");
+                return "bw64url:" + len + ";" + abs(wholeUrl) + "|" + len;
+            });
+        return probe.catch(function () {
+            return fetch(BASE + zipName + ".manifest.json", { cache: "no-cache" })
+                .then(function (r) { if (!r.ok) throw new Error("no manifest"); return r.json(); })
+                .then(function (mf) {
+                    var spec = "bw64url:" + mf.totalBytes;
+                    var left = mf.totalBytes;
+                    for (var i = 0; i < mf.parts.length; i++) {
+                        var sz = Math.min(mf.chunkBytes, left);
+                        left -= sz;
+                        spec += ";" + abs(BASE + mf.parts[i]) + "|" + sz;
+                    }
+                    return spec;
+                });
+        });
     }
     // One progress line for the whole concurrent download set: sum the per-URL
     // byte counts (each zip/part reports under its own label) into a single
@@ -426,6 +525,33 @@
     // host MEMFS under ROOT so the guest sees writable /winePrefix/.wine.
     function mkdirHost(path) {
         try { getFS().mkdir(path); } catch (e) { /* EEXIST is fine */ }
+    }
+    // Guest name-service files. None of the rootfs zips carries /etc/hosts or
+    // /etc/nsswitch.conf, so glibc fell back to its default "hosts: dns files"
+    // order: every hostname lookup (wineboot --init resolves the computer
+    // name, uname nodename "boxedwine64") first tried DNS at 127.0.0.1:53,
+    // which Emscripten turns into a WebSocket that fails after a ~5s timeout.
+    // Two of those cost ~10s of every boot. "hosts: files" + a hosts file that
+    // names the guest makes the lookup local and instant. Written before
+    // main() so the kernel's root scan sees them; a zip-provided file (if a
+    // future rootfs ships one) still wins because zips overlay the root.
+    function writeGuestNssFiles() {
+        var FS = getFS();
+        var files = {
+            "/etc/hosts": "127.0.0.1\tlocalhost\n127.0.1.1\tboxedwine64 boxedwine\n::1\tlocalhost\n",
+            "/etc/nsswitch.conf": "passwd: files\ngroup: files\nhosts: files\n",
+            "/etc/host.conf": "order hosts,bind\nmulti on\n",
+            "/etc/hostname": "boxedwine64\n",
+        };
+        mkdirHost(ROOT);
+        mkdirHost(ROOT + "/etc");
+        Object.keys(files).forEach(function (path) {
+            try {
+                FS.writeFile(ROOT + path, files[path]);
+            } catch (e) {
+                console.log("guest " + path + " not written: " + e);
+            }
+        });
     }
     function prepareWinePrefix() {
         // ROOT (/root in MEMFS) is the guest "/". Boxedwine MKDIR()s ROOT itself
@@ -653,59 +779,323 @@
             // (same queue, FIFO), so the file exists in the VFS when wine looks.
             var guestPath = "/home/username/" + name;     // VFS local path (Z: == guest /)
             callExport("bw64_register_file", ["string"], [guestPath]);
-            var prog = "Z:\\home\\username\\" + name;      // explicit Z: path, like DOOM/HxD
-            if (window.launchApp) window.launchApp(prog);
+            var prog = quoteIfSpaced("Z:\\home\\username\\" + name);   // explicit Z: path, like DOOM/HxD
+            rememberApp(name.replace(/\.exe$/i, ""), prog);
+            if (window.launchApp) window.launchApp(prog + appArgs());
             else window.location.search = "?p=" + encodeURIComponent(prog);
         };
         reader.readAsArrayBuffer(file);
     }
     window.uploadAndRunExe = uploadAndRunExe;
 
-    // --- cross-page handoff from /load-exe/ ---------------------------------
-    // A visitor who picked an x64 EXE on the Windows loader (or proactively
-    // chose this engine from its variant picker) can continue here without
-    // re-selecting the file: that page stashes the staged bytes in the same
-    // IndexedDB mailbox the DOS player uses (public/handoff.js) before
-    // navigating to /64/?chunked=1#handoff. This drains that mailbox once the
-    // sandbox is ready to accept an upload — the same readiness
-    // uploadAndRunExe() itself waits on (whenFsReady), so this never fires
-    // uploadAndRunExe's "not ready yet" alert.
-    function consumeHandoff() {
-        if (window.location.hash !== "#handoff" || !window.ExeHandoff) return;
-        try { history.replaceState(null, "", window.location.pathname + window.location.search); } catch (e) {}
-        window.ExeHandoff.take().then(function (h) {
-            if (!h || !h.files || !h.files.length) return;
-            var entryPath = h.entry || h.files[0].path;
-            var entryFile = null;
-            for (var i = 0; i < h.files.length; i++) {
-                if (h.files[i].path === entryPath) { entryFile = h.files[i]; break; }
-            }
-            if (!entryFile) entryFile = h.files[0];
-            var name = entryFile.path.split("/").pop();
-            // uploadAndRunExe is single-portable-EXE only (see its own doc
-            // comment above) — say so honestly rather than silently dropping
-            // the rest of a folder/zip upload.
-            if (h.files.length > 1) notifyHandoffPartial(h.files.length, name);
-            whenFsReady().then(function () {
-                var file = new File([entryFile.bytes], name, { type: "application/octet-stream" });
-                uploadAndRunExe(file);
-            }).catch(function (e) {
-                console.log("wine64-launcher: handoff file never got a ready sandbox: " + e);
-            });
-        }).catch(function () {});
+    // --- import apps: files, folders, zips (M24) ----------------------------
+    // Everything lands in C:\Apps\<name>\ (inside HOME, so the IndexedDB
+    // persistence sync keeps it across reloads), is registered into the kernel
+    // VFS in ONE call (bw64_register_file adds the first missing path component;
+    // children load lazily from MEMFS), and then the app's .exe is launched —
+    // a chooser appears when there are several. Launched apps are remembered in
+    // the "My apps" row (localStorage) for one-click relaunch.
+    var APPS_GUEST_DIR = "/home/username/.wine/drive_c/Apps";   // C:\Apps
+    var APPS_IN_MEMFS = ROOT + APPS_GUEST_DIR;
+    var MAX_IMPORT_BYTES = 1024 * 1024 * 1024; // MEMFS lives in the 4GB wasm heap
+
+    function appArgs() {
+        var el = document.getElementById("exeArgs");
+        return el && el.value.trim() ? " " + el.value.trim() : "";
+    }
+    function quoteIfSpaced(s) { return /\s/.test(s) ? '"' + s + '"' : s; }
+    function safeName(s) { return (s || "app").replace(/[\\/:*?"<>|]/g, "_").replace(/^\.+/, "") || "app"; }
+
+    // Minimal zip reader: central directory + stored/deflate entries, inflated
+    // with the browser's own DecompressionStream (no library).
+    function readZip(u8) {
+        var dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+        var eocd = -1;
+        for (var i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) {
+            if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+        }
+        if (eocd < 0) throw new Error("not a zip file");
+        var count = dv.getUint16(eocd + 10, true), off = dv.getUint32(eocd + 16, true);
+        var dec = new TextDecoder(), out = [];
+        for (var n = 0; n < count; n++) {
+            if (dv.getUint32(off, true) !== 0x02014b50) throw new Error("bad zip central directory");
+            var method = dv.getUint16(off + 10, true), csize = dv.getUint32(off + 20, true);
+            var nameLen = dv.getUint16(off + 28, true), extraLen = dv.getUint16(off + 30, true);
+            var commentLen = dv.getUint16(off + 32, true), local = dv.getUint32(off + 42, true);
+            var name = dec.decode(u8.subarray(off + 46, off + 46 + nameLen));
+            off += 46 + nameLen + extraLen + commentLen;
+            if (name.endsWith("/")) continue;
+            var dataStart = local + 30 + dv.getUint16(local + 26, true) + dv.getUint16(local + 28, true);
+            out.push({ path: name, method: method, raw: u8.subarray(dataStart, dataStart + csize) });
+        }
+        return out;
+    }
+    function inflateEntry(e) {
+        if (e.method === 0) return Promise.resolve(e.raw);
+        if (e.method !== 8) return Promise.reject(new Error(e.path + ": unsupported zip method " + e.method));
+        var stream = new Blob([e.raw]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+        return new Response(stream).arrayBuffer().then(function (b) { return new Uint8Array(b); });
     }
 
-    function notifyHandoffPartial(total, picked) {
-        if (!document.body) return;
-        var note = document.createElement("div");
-        note.id = "wine64-handoff-note";
-        note.style.cssText = "position:fixed;top:0;left:0;right:0;z-index:999;background:#373b41;" +
-            "color:#c5c8c6;padding:.5em 1em;font:13px/1.4 system-ui,sans-serif;text-align:center;" +
-            "border-bottom:1px solid #4a4e54;";
-        note.textContent = "Brought over " + picked + " from the Windows loader (1 of " + total +
-            " files) — this experimental runtime only runs a single portable .exe today.";
-        document.body.insertBefore(note, document.body.firstChild);
+    // Folder drag-and-drop: walk FileSystemEntry trees into [{path, file}].
+    function walkEntry(entry, prefix) {
+        if (entry.isFile) {
+            return new Promise(function (res, rej) { entry.file(function (f) { res([{ path: prefix + f.name, file: f }]); }, rej); });
+        }
+        var reader = entry.createReader(), all = [];
+        return new Promise(function (res, rej) {
+            (function batch() {
+                reader.readEntries(function (ents) {
+                    if (!ents.length) {
+                        Promise.all(all.map(function (c) { return walkEntry(c, prefix + entry.name + "/"); }))
+                            .then(function (lists) { res([].concat.apply([], lists)); }, rej);
+                        return;
+                    }
+                    all = all.concat(ents); batch();
+                }, rej);
+            })();
+        });
     }
+
+    function writeAppFiles(appName, items) {   // items: [{path, bytes}]
+        var FS = getFS(), base = APPS_IN_MEMFS + "/" + appName;
+        try { FS.mkdirTree(base); } catch (e) {}
+        items.forEach(function (it) {
+            var rel = it.path.replace(/\\/g, "/").replace(/^\/+/, "");
+            if (!rel || rel.split("/").indexOf("..") >= 0) return;   // no escapes
+            var dest = base + "/" + rel, dir = dest.substring(0, dest.lastIndexOf("/"));
+            try { FS.mkdirTree(dir); } catch (e) {}
+            try { FS.unlink(dest); } catch (e) {}
+            FS.writeFile(dest, it.bytes);
+        });
+        callExport("bw64_register_file", ["string"], [APPS_GUEST_DIR + "/" + appName]);
+        return items.map(function (it) { return it.path.replace(/\\/g, "/").replace(/^\/+/, ""); })
+                    .filter(function (p) { return /\.exe$/i.test(p); });
+    }
+
+    function chooseAndRun(appName, exes) {
+        if (!exes.length) { alert('Imported "' + appName + '" to C:\\Apps\\' + appName + ' but found no .exe to run.'); return; }
+        // Prefer top-level exes and skip obvious uninstallers/helpers when ranking.
+        exes.sort(function (a, b) {
+            var score = function (p) { return (p.split("/").length * 10) + (/unins|setup|update|crash|helper/i.test(p) ? 100 : 0); };
+            return score(a) - score(b) || a.localeCompare(b);
+        });
+        var run = function (rel) {
+            var prog = quoteIfSpaced("C:\\Apps\\" + appName + "\\" + rel.replace(/\//g, "\\"));
+            rememberApp(appName + (exes.length > 1 ? " · " + rel.split("/").pop() : ""), prog);
+            if (window.launchApp) window.launchApp(prog + appArgs());
+        };
+        if (exes.length === 1) return run(exes[0]);
+        var box = document.getElementById("exeChooser");
+        box.innerHTML = "<b>" + appName + "</b> has several programs — pick one: ";
+        exes.slice(0, 24).forEach(function (rel) {
+            var btn = document.createElement("button");
+            btn.type = "button"; btn.textContent = rel;
+            btn.onclick = function () { box.hidden = true; run(rel); };
+            box.appendChild(btn);
+        });
+        box.hidden = false;
+    }
+
+    function importApp(appName, itemsPromise) {
+        if (!window.Module || !getFS() || !sessionReady()) {
+            alert("Not ready yet — launch any app first (Notepad is quickest), then import.");
+            return;
+        }
+        appName = safeName(appName);
+        setStatusText("Importing " + appName + "…");
+        itemsPromise.then(function (items) {
+            var exes = writeAppFiles(appName, items);
+            setStatusText("Imported " + appName + " (" + items.length + " files) to C:\\Apps\\" + appName);
+            chooseAndRun(appName, exes);
+        }).catch(function (e) {
+            console.log("import failed: " + (e && e.stack || e));
+            alert("Import failed: " + (e && e.message || e));
+        });
+    }
+
+    function importZipFile(file) {
+        importApp(file.name.replace(/\.zip$/i, ""), file.arrayBuffer().then(function (buf) {
+            var entries = readZip(new Uint8Array(buf));
+            return Promise.all(entries.map(function (e) {
+                return inflateEntry(e).then(function (bytes) { return { path: e.path, bytes: bytes }; });
+            }));
+        }));
+    }
+    function importFileList(list, appName) {   // [{path, file}]
+        var total = list.reduce(function (s, x) { return s + x.file.size; }, 0);
+        if (total > MAX_IMPORT_BYTES) { alert("That's " + Math.round(total / 1048576) + " MB — over the 1 GB in-browser limit."); return; }
+        importApp(appName, Promise.all(list.map(function (x) {
+            return x.file.arrayBuffer().then(function (b) { return { path: x.path, bytes: new Uint8Array(b) }; });
+        })));
+    }
+    // <input webkitdirectory>: files carry webkitRelativePath "Folder/sub/x".
+    window.bw64ImportFolderInput = function (input) {
+        var files = Array.prototype.slice.call(input.files || []);
+        if (!files.length) return;
+        var root = (files[0].webkitRelativePath || files[0].name).split("/")[0];
+        importFileList(files.map(function (f) {
+            return { path: (f.webkitRelativePath || f.name).split("/").slice(1).join("/") || f.name, file: f };
+        }), root);
+        input.value = "";
+    };
+    window.bw64ImportFile = function (file) {
+        if (/\.zip$/i.test(file.name)) return importZipFile(file);
+        if (file.size > MAX_IMPORT_BYTES) { alert("That file is over the 1 GB in-browser limit."); return; }
+        uploadAndRunExe(file);
+    };
+
+    // Drag and drop anywhere on the page: a folder, a .zip, or an .exe.
+    function onDrop(ev) {
+        ev.preventDefault();
+        var items = ev.dataTransfer && ev.dataTransfer.items;
+        var entry = items && items.length && items[0].webkitGetAsEntry ? items[0].webkitGetAsEntry() : null;
+        if (entry && entry.isDirectory) {
+            importApp(safeName(entry.name), walkEntry(entry, "").then(function (list) {
+                // walkEntry prefixes the folder name; strip it so files land in C:\Apps\<folder>\
+                return Promise.all(list.map(function (x) {
+                    return x.file.arrayBuffer().then(function (b) {
+                        return { path: x.path.split("/").slice(1).join("/"), bytes: new Uint8Array(b) };
+                    });
+                }));
+            }));
+            return;
+        }
+        var f = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
+        if (f) window.bw64ImportFile(f);
+    }
+    document.addEventListener("dragover", function (ev) { ev.preventDefault(); });
+    document.addEventListener("drop", onDrop);
+
+    // "My apps": imported/uploaded programs, one click to relaunch. The files
+    // persist via the HOME IndexedDB sync; this list persists in localStorage.
+    function loadMyApps() {
+        try { return JSON.parse(localStorage.getItem("bw64.myApps") || "[]"); } catch (e) { return []; }
+    }
+    function rememberApp(label, prog) {
+        var apps = loadMyApps().filter(function (a) { return a.prog !== prog; });
+        apps.unshift({ label: label, prog: prog });
+        try { localStorage.setItem("bw64.myApps", JSON.stringify(apps.slice(0, 24))); } catch (e) {}
+        renderMyApps();
+    }
+    function renderMyApps() {
+        var row = document.getElementById("myAppsRow"), list = document.getElementById("myApps");
+        if (!row || !list) return;
+        var apps = loadMyApps();
+        row.hidden = !apps.length;
+        list.innerHTML = "";
+        apps.forEach(function (a) {
+            var btn = document.createElement("button");
+            btn.type = "button"; btn.textContent = a.label; btn.title = a.prog;
+            btn.className = "appbtn"; btn.setAttribute("data-prog", a.prog);
+            btn.onclick = function () { if (window.launchApp) window.launchApp(a.prog + appArgs()); };
+            list.appendChild(btn);
+        });
+    }
+    window.bw64RememberApp = rememberApp;
+
+    // Fullscreen + mouse lock (M27). Fullscreen shows the canvas letterboxed
+    // (CSS in wine64.html); mouse lock captures the pointer for games and tells
+    // the kernel to turn relative mouse deltas into guest motion.
+    window.bw64Fullscreen = function () {
+        var el = document.getElementById("dropzone") || document.getElementById("canvas");
+        if (document.fullscreenElement) { document.exitFullscreen(); return; }
+        if (el && el.requestFullscreen) el.requestFullscreen().catch(function (e) { console.log("fullscreen: " + e); });
+    };
+    window.bw64LockMouse = function () {
+        var c = document.getElementById("canvas");
+        if (c && c.requestPointerLock) c.requestPointerLock();
+    };
+    document.addEventListener("pointerlockchange", function () {
+        var locked = document.pointerLockElement === document.getElementById("canvas");
+        try { callExport("bw64_set_pointer_lock", ["number"], [locked ? 1 : 0]); } catch (e) {}
+        console.log("mouse lock " + (locked ? "on" : "off"));
+    });
+
+    // Gamepad (M30): mirror the first connected browser gamepad into the kernel
+    // (bw64_set_gamepad); the guest's SDL2 shim hands it to winebus, so
+    // dinput / winmm joystick apps see it. Only changes are pushed.
+    var lastPadKey = "";
+    function pollGamepad() {
+        var pads = navigator.getGamepads ? navigator.getGamepads() : [];
+        var p = null;
+        for (var i = 0; pads && i < pads.length; i++) if (pads[i] && pads[i].connected) { p = pads[i]; break; }
+        var args = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        if (p) {
+            var mask = 0, nb = Math.min(p.buttons.length, 32), na = Math.min(p.axes.length, 8);
+            for (var b = 0; b < nb; b++) if (p.buttons[b] && p.buttons[b].pressed) mask |= (1 << b);
+            args = [1, na, nb, mask >>> 0];
+            for (var a = 0; a < 8; a++) args.push(a < na ? (Math.round(p.axes[a] * 1000) / 1000) : 0);
+        }
+        var key = args.join(",");
+        if (key !== lastPadKey && liveModule) {
+            if (p && lastPadKey.charAt(0) !== "1") console.log("gamepad -> wine: " + p.id);
+            callExport("bw64_set_gamepad", args.map(function () { return "number"; }), args);
+            lastPadKey = key;
+        }
+    }
+    window.addEventListener("gamepadconnected", function (e) { console.log("gamepad connected: " + e.gamepad.id); });
+    setInterval(pollGamepad, 16);
+
+    // Installed programs (M25): installers drop .lnk shortcuts on the Desktop
+    // and in the Start Menu. Scan those folders (MEMFS) every few seconds while
+    // a session runs, resolve each shortcut's target and add .exe targets to
+    // My apps — so an app installed by its setup.exe gets a one-click button.
+    var SHORTCUT_DIRS = [
+        "/home/username/.wine/drive_c/users/username/Desktop",
+        "/home/username/.wine/drive_c/users/username/AppData/Roaming/Microsoft/Windows/Start Menu/Programs",
+        "/home/username/.wine/drive_c/users/Public/Desktop",
+        "/home/username/.wine/drive_c/ProgramData/Microsoft/Windows/Start Menu/Programs"
+    ];
+    // Shell Link (.lnk) target: LinkInfo's LocalBasePath (+ CommonPathSuffix),
+    // the format wine's IShellLink writes; fall back to the first X:\...exe string.
+    function lnkTarget(u8) {
+        try {
+            var dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+            if (dv.getUint32(0, true) !== 0x4C) return null;
+            var flags = dv.getUint32(0x14, true), off = 0x4C;
+            if (flags & 1) off += 2 + dv.getUint16(off, true);          // LinkTargetIDList
+            if (flags & 2) {                                             // LinkInfo
+                var hdr = dv.getUint32(off + 4, true), base = dv.getUint32(off + 16, true);
+                var suffix = dv.getUint32(off + 24, true);
+                var cstr = function (at) { var e = at; while (e < u8.length && u8[e]) e++; return new TextDecoder("latin1").decode(u8.subarray(at, e)); };
+                var path = base ? cstr(off + base) : "";
+                if (hdr >= 0x24 && dv.getUint32(off + 28, true)) {      // unicode LocalBasePath
+                    var ub = off + dv.getUint32(off + 28, true), ue = ub;
+                    while (ue + 1 < u8.length && (u8[ue] || u8[ue + 1])) ue += 2;
+                    path = new TextDecoder("utf-16le").decode(u8.subarray(ub, ue));
+                }
+                if (suffix) path += cstr(off + suffix);
+                if (/^[A-Za-z]:\\.*\.exe$/i.test(path)) return path;
+            }
+            var txt = new TextDecoder("utf-16le").decode(u8) + " " + new TextDecoder("latin1").decode(u8);
+            var m = /[A-Za-z]:\\[^\u0000"<>|*?]*?\.exe/i.exec(txt);
+            return m ? m[0] : null;
+        } catch (e) { return null; }
+    }
+    var seenShortcuts = {};
+    function scanShortcuts() {
+        var FS = getFS(); if (!FS) return;
+        var walk = function (dir, depth) {
+            var names; try { names = FS.readdir(ROOT + dir); } catch (e) { return; }
+            names.forEach(function (n) {
+                if (n === "." || n === "..") return;
+                var p = dir + "/" + n, st;
+                try { st = FS.stat(ROOT + p); } catch (e) { return; }
+                if (FS.isDir(st.mode)) { if (depth < 4) walk(p, depth + 1); return; }
+                if (!/\.lnk$/i.test(n) || seenShortcuts[p] === st.mtime.getTime()) return;
+                seenShortcuts[p] = st.mtime.getTime();
+                var target = lnkTarget(FS.readFile(ROOT + p));
+                if (!target || /unins|uninst|setup|readme|help/i.test(target)) return;
+                console.log("My apps: shortcut " + n + " -> " + target);
+                rememberApp(n.replace(/\.lnk$/i, ""), quoteIfSpaced(target));
+            });
+        };
+        SHORTCUT_DIRS.forEach(function (d) { walk(d, 0); });
+    }
+    setInterval(function () { try { if (sessionReady()) scanShortcuts(); } catch (e) {} }, 4000);
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", renderMyApps);
+    else renderMyApps();
 
     // --- orchestration ------------------------------------------------------
     // The zips are large (wine64.zip ~205MB) on the FIRST boot. Their downloads
@@ -739,6 +1129,9 @@
                 }, Promise.resolve());
             })
             .then(function () {
+                return resolveLazyWineSpec(); // wine64 (lazy mode) + wine32 (always lazy) URL specs
+            })
+            .then(function () {
                 // Restore persisted user files into the writable MEMFS layer
                 // BEFORE main() runs (we still hold the loadWine64Fs run
                 // dependency), so the guest's very first VFS scan sees them.
@@ -753,6 +1146,7 @@
                               "Starting wine64...");
 
                 if (DO_BOOT) prepareWinePrefix();
+                writeGuestNssFiles();
 
                 var M = liveModule || window.Module;
                 var args = buildArguments();
@@ -866,6 +1260,22 @@
             waited += STEP;
             if (waited >= LIMIT) {
                 clearInterval(iv);
+                // The coi-serviceworker's own reload occasionally races its
+                // controller claim and the page comes back NOT isolated (a
+                // known live flake — the SW *is* installed by now, so one more
+                // reload reliably lands isolated). Retry once per session,
+                // marked via sessionStorage so a genuinely broken environment
+                // still gets the clear error instead of a reload loop.
+                var KEY = "bw64CoiRetried";
+                var retried = false;
+                try { retried = sessionStorage.getItem(KEY) === "1"; } catch (e) {}
+                if (!retried) {
+                    try { sessionStorage.setItem(KEY, "1"); } catch (e) {}
+                    console.log("crossOriginIsolated still false after " + LIMIT +
+                                "ms — service worker is installed; reloading once to pick it up.");
+                    window.location.reload();
+                    return;
+                }
                 setStatusText("Could not enable cross-origin isolation — try a hard reload " +
                               "(⌘/Ctrl+Shift+R). SharedArrayBuffer/WebGL need COOP/COEP.");
                 console.error("crossOriginIsolated still false after " + LIMIT +
@@ -969,6 +1379,14 @@
                     currentAppPid = lastSpawnedPid();
                     console.log("session: boot app pid=" + currentAppPid);
                     spawnArgv([WINESERVER64, "-p"], "wineserver64 -p (pin persistent)");
+                    // Desktop pin (M18 boot reliability): wineserver WM_CLOSEs an
+                    // "empty" desktop (only explorer's threads left) after 1s, and
+                    // the slow interpreted wineboot->app handoff routinely leaves
+                    // the desktop empty for seconds — explorer died mid-boot on
+                    // ~1-in-3 cold boots. deskpin.exe holds a hidden window (a
+                    // desktop *user*, blocked in GetMessage, zero CPU) so the
+                    // close timeout never arms. All wine binaries stay stock.
+                    spawnArgv(wineProgArgv("Z:\\home\\username\\deskpin.exe"), "deskpin (hold desktop open)");
                 }
                 return;
             }
@@ -1261,5 +1679,4 @@
     });
     if (window.setActiveApp) try { window.setActiveApp(PROG || "--version"); } catch (e) {}
     bootWine();
-    consumeHandoff();
 })();
