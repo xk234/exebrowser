@@ -33,8 +33,8 @@ if (typeof window === 'undefined') {
         }
     });
 
-    const BW64_CACHE = "boxedwine64-offline-v1";
-    const BW64_MANIFEST_CACHE = "boxedwine64-manifests-v1";
+    const BW64_CACHE = "boxedwine64-offline-v2";
+    const BW64_MANIFEST_CACHE = "boxedwine64-manifests-v2";
 
     function addIsolationHeaders(response) {
         if (!response || response.status === 0) return response;
@@ -143,7 +143,7 @@ if (typeof window === 'undefined') {
         const keyUrl = new URL(request.url);
         keyUrl.searchParams.set("__bw64_range", range);
         const key = new Request(keyUrl.href, { method: "GET" });
-        const cache = await caches.open("boxedwine64-range-cache-v1");
+        const cache = await caches.open("boxedwine64-range-cache-v2");
         const cached = await cache.match(key);
         function asPartial(response) {
             const headers = new Headers({
