@@ -1904,6 +1904,11 @@
     saveFiles: () => persistWineLayers("manual"),
     exportStagedZip,
     exportStagedExe,
+    exportSingleHTML(options) {
+      if (state.selectedVariant !== "default") throw new Error("Standalone HTML export currently supports Wine 1.7.55 (default) only.");
+      if (!window.ExeBrowserSingleFile) throw new Error("Standalone exporter is not loaded yet.");
+      return window.ExeBrowserSingleFile.export({ files: state.stagedFiles, entry: state.pickedExe && state.pickedExe.path, options });
+    },
     // Hand the staged upload to the experimental 64-bit page via the handoff
     // mailbox — used by the preflight banner's x64 link and by embed.js's
     // variant <select> when x64 is picked proactively.
