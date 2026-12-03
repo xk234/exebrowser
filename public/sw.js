@@ -60,7 +60,15 @@ self.addEventListener("activate", event => {
 });
 
 async function prepareRootZip() {
-  const manifestResponse = await fetch(ROOT_MANIFEST_PATH);
+  const manifestCache = await caches.open("exebrowser-filesystem-manifest-v1");
+  let manifestResponse;
+  try {
+    manifestResponse = await fetch(ROOT_MANIFEST_PATH, { cache: "no-cache" });
+    if (manifestResponse.ok) await manifestCache.put(ROOT_MANIFEST_PATH, manifestResponse.clone());
+  } catch (_) {
+    manifestResponse = await manifestCache.match(ROOT_MANIFEST_PATH);
+  }
+  if (!manifestResponse) throw new Error("Wine filesystem manifest is not cached and the network is unavailable.");
   if (!manifestResponse.ok) throw new Error("Wine filesystem manifest unavailable (HTTP " + manifestResponse.status + ").");
   const manifest = await manifestResponse.json();
   if (manifest.version !== 1 || !Array.isArray(manifest.parts) || !manifest.parts.length ||
