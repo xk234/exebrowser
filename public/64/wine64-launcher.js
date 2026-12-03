@@ -772,16 +772,23 @@
                 setTimeout(function () { URL.revokeObjectURL(zipUrl); }, 30000);
                 setStatusText("Exported " + files.length + " file(s) as ZIP.");
             } else {
-                if (!/\.exe$/i.test(path) && asExe) throw new Error("The selected file does not end in .exe.");
+                if (asExe && !/\.exe$/i.test(path)) throw new Error("The selected file does not end in .exe.");
                 var data = readFileSafe(path);
                 if (data === null) throw new Error("Could not read that file.");
                 if (data.byteLength > 256 * 1024 * 1024) throw new Error("File is over the 256 MB safety limit.");
-                var blob = new Blob([data], { type: asExe ? "application/vnd.microsoft.portable-executable" : "application/octet-stream" });
+                var filename = path.split("/").pop();
+                var blob;
+                if (asExe) {
+                    blob = new Blob([data], { type: "application/vnd.microsoft.portable-executable" });
+                } else {
+                    blob = buildStoreZip([{ name: filename, data: data }]);
+                    filename += ".zip";
+                }
                 var url = URL.createObjectURL(blob), a = document.createElement("a");
-                a.href = url; a.download = path.split("/").pop();
+                a.href = url; a.download = filename;
                 document.body.appendChild(a); a.click(); a.remove();
                 setTimeout(function () { URL.revokeObjectURL(url); }, 30000);
-                setStatusText("Exported " + a.download + ".");
+                setStatusText("Exported " + filename + ".");
             }
         } catch (e) {
             alert("Export failed: " + (e && e.message ? e.message : e));
