@@ -1170,6 +1170,8 @@
         <button type="button" onclick="window.ExeBrowser && window.ExeBrowser.exportStagedExe()">⬇ Export selected EXE</button>
       </div>
       <p class="muted small">Exports the files you loaded into the runner. ZIP keeps the folder structure; EXE exports only the selected executable.</p>
+      <button type="button" class="danger" onclick="window.exeBrowserClearOriginData && window.exeBrowserClearOriginData()">🗑 Clear all data for this origin</button>
+      <p class="muted small">Clears saved games, app files, Wine data, offline caches, and service workers for this website. Downloaded files on your device are not deleted.</p>
       <p class="muted small">Captures everything the running app wrote to its in-memory C:\ — useful for installers, save files, generated content. Won't include the read-only Wine system files.</p>
     </div>
   </section>
