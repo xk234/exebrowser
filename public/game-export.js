@@ -34,7 +34,7 @@ async function exportWineHTML(){
  if(appUrl){await window.ExeBrowser.stageHostedZip(appUrl);if(entry)window.ExeBrowser.preferEntry(entry)}
  if(!window.ExeBrowser.isReady())throw Error("Load the game's EXE or folder first.");
  if((host.dataset.variant||"default")!=="default")throw Error("Standalone HTML currently supports Wine 1.7.55 (default) only.");
- if(!window.ExeBrowserSingleFile)await new Promise((ok,no)=>{const s=document.createElement("script");s.src="/singlefile.js?v=9";s.onload=ok;s.onerror=()=>no(Error("Could not load standalone HTML exporter"));document.head.appendChild(s)});
+ if(!window.ExeBrowserSingleFile)await new Promise((ok,no)=>{const s=document.createElement("script");s.src="/singlefile.js?v=10";s.onload=ok;s.onerror=()=>no(Error("Could not load standalone HTML exporter"));document.head.appendChild(s)});
  await window.ExeBrowser.exportSingleHTML({toolbar:true,screen:true,console:true,status:true})
 }
 function b64(a){let s="";for(let i=0;i<a.length;i+=32768)s+=String.fromCharCode(...a.subarray(i,i+32768));return btoa(s)}
