@@ -12,7 +12,32 @@ const $=id=>document.getElementById(id),cfg=JSON.parse($("settings").textContent
 async function script(bytes){const u=URL.createObjectURL(new Blob([bytes],{type:"text/javascript"}));await new Promise((ok,no)=>{const s=document.createElement("script");s.src=u;s.onload=ok;s.onerror=()=>no(Error("Embedded script failed"));document.head.appendChild(s)});URL.revokeObjectURL(u)}
 function inline(src){const s=document.createElement("script");s.textContent=src;document.head.appendChild(s)}
 function stubs(){const a=[["status","div"],["progress","progress"],["spinner","div"],["output","pre"],["startbtn","button"],["uploadbtn","button"],["downloadbtn","button"],["inline-runbtn","button"],["inline","div"],["run-inline","button"],["loading","div"],["showConsole","input",{type:"checkbox"}],["sound-checkbox","input",{type:"checkbox"}],["soundToggle","input",{type:"checkbox"}],["message","div"],["modalLink","a"],["modalLinkExe","a"],["openModalExeClick","button"],["tree","div"],["items","div"],["selectedItem","div"],["loadStatus","div"]];for(const [id,tag,attrs]of a)if(!document.getElementById(id)){const e=document.createElement(tag);e.id=id;if(attrs)Object.assign(e,attrs);e.style.display="none";document.body.appendChild(e)}}
-function xhr(root,app){const X=XMLHttpRequest,op=X.prototype.open,se=X.prototype.send,sh=X.prototype.setRequestHeader;X.prototype.open=function(m,u,a,user,pass){this.__ebURL=String(u);this.__ebH={};return op.call(this,m,u,a!==false,user,pass)};X.prototype.setRequestHeader=function(k,v){if(/fullWine1\\.7\\.55-v8\\.zip|userapp\\.zip/i.test(this.__ebURL||"")){this.__ebH[(k||"").toLowerCase()]=v;return}return sh.call(this,k,v)};X.prototype.send=function(body){const u=this.__ebURL||"",all=/fullWine1\\.7\\.55-v8\\.zip/i.test(u)?root:/userapp\\.zip/i.test(u)?app:null;if(!all)return se.call(this,body);let a=all,st=200,start=0,end=all.length-1,m=/bytes=(\\d+)-(\\d*)/i.exec(this.__ebH.range||"");if(m){start=Math.min(+m[1],all.length);end=m[2]?Math.min(+m[2],all.length-1):all.length-1;a=all.slice(start,end+1);st=206}const x=this;queueMicrotask(()=>{Object.defineProperty(x,"readyState",{configurable:true,value:4});Object.defineProperty(x,"status",{configurable:true,value:st});Object.defineProperty(x,"response",{configurable:true,value:a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength)});let t="";for(let i=0;i<a.length;i+=32768)t+=String.fromCharCode(...a.subarray(i,i+32768));Object.defineProperty(x,"responseText",{configurable:true,value:t});x.getResponseHeader=n=>{n=String(n).toLowerCase();return n==="content-length"?String(a.length):n==="content-type"?"application/zip":n==="content-range"&&st===206?"bytes "+start+"-"+end+"/"+all.length:null};x.getAllResponseHeaders=()=>"content-type: application/zip\\r\\ncontent-length: "+a.length+"\\r\\n";x.dispatchEvent(new Event("readystatechange"));x.dispatchEvent(new Event("load"));x.dispatchEvent(new Event("loadend"))})}}
+function xhr(root,app){
+const X=XMLHttpRequest,op=X.prototype.open,se=X.prototype.send,sh=X.prototype.setRequestHeader;
+X.prototype.open=function(m,u,a,user,pass){this.__ebURL=String(u);this.__ebH={};this.__ebAsync=a!==false;return op.call(this,m,u,a!==false,user,pass)};
+X.prototype.setRequestHeader=function(k,v){if(/fullWine1\.7\.55-v8\.zip|userapp\.zip/i.test(this.__ebURL||"")){this.__ebH[(k||"").toLowerCase()]=v;return}return sh.call(this,k,v)};
+X.prototype.send=function(body){
+const u=this.__ebURL||"",all=/fullWine1\.7\.55-v8\.zip/i.test(u)?root:/userapp\.zip/i.test(u)?app:null;
+if(!all)return se.call(this,body);
+let a=all,st=200,start=0,end=all.length-1;
+const m=/bytes=(\d+)-(\d*)/i.exec(this.__ebH.range||"");
+if(m){start=Math.min(+m[1],all.length);end=m[2]?Math.min(+m[2],all.length-1):all.length-1;a=all.slice(start,end+1);st=206}
+const x=this;
+const complete=()=>{
+try{
+Object.defineProperty(x,"readyState",{configurable:true,value:4});
+Object.defineProperty(x,"status",{configurable:true,value:st});
+Object.defineProperty(x,"response",{configurable:true,value:a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength)});
+let t="";for(let i=0;i<a.length;i+=32768)t+=String.fromCharCode(...a.subarray(i,i+32768));
+Object.defineProperty(x,"responseText",{configurable:true,value:t});
+x.getResponseHeader=n=>{n=String(n).toLowerCase();return n==="content-length"?String(a.length):n==="content-type"?"application/zip":n==="content-range"&&st===206?"bytes "+start+"-"+end+"/"+all.length:null};
+x.getAllResponseHeaders=()=>"content-type: application/zip\r\ncontent-length: "+a.length+"\r\n";
+x.dispatchEvent(new Event("readystatechange"));x.dispatchEvent(new Event("load"));x.dispatchEvent(new Event("loadend"));
+}catch(e){log(e.message,true)}
+};
+if(this.__ebAsync)queueMicrotask(complete);else complete();
+};
+}
 async function appZip(files){const z=new JSZip();for(const f of files)z.file("userapp/"+f.path,un64(f.bytes));return new Uint8Array(await Promise.resolve(z.generate({type:"uint8array",compression:"STORE"})))}
 (async()=>{try{
 $("toolbar").classList.toggle("hidden",cfg.toolbar===false);$("screenPanel").classList.toggle("hidden",cfg.screen===false);$("consolePanel").classList.toggle("hidden",cfg.console===false);if(cfg.screen===false||cfg.console===false)$("layout").style.gridTemplateColumns="1fr";
