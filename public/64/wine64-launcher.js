@@ -1197,7 +1197,7 @@
             // content-addressed build. This avoids stale CDN/browser cache pairs.
             locateFile: function (path, prefix) {
                 var version = window.BW64_RUNTIME_VERSION || {};
-                if (/\\.wasm$/.test(path) && version.wasmSha256) {
+                if (/\.wasm$/.test(path) && version.wasmSha256) {
                     return (prefix || "") + path + "?v=" + encodeURIComponent(version.wasmSha256);
                 }
                 return (prefix || "") + path;
