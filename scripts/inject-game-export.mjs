@@ -8,7 +8,7 @@ function walk(dir) {
     const path = join(dir, name), rel = relative(root, path).replace(/\\/g, "/");
     if (statSync(path).isDirectory()) { walk(path); continue; }
     if (!name.endsWith(".html")) continue;
-    if (!(rel.startsWith("run/") || rel === "dos-emulator/index.html")) continue;
+    if (!(/(^|\/)run\//.test(rel) || rel === "dos-emulator/index.html")) continue;
     let html = readFileSync(path, "utf8"); scanned++;
     html = html.replaceAll("/dos-embed.js?v=38", "/dos-embed.js?v=39");
     if (!/id=["'](?:dos-embed|exe-embed)["']|class=["'][^"']*iframe-embed-wrap/.test(html)) continue;
