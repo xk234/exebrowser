@@ -33,40 +33,153 @@ if (typeof window === 'undefined') {
         }
     });
 
+    const BW64_CACHE = "boxedwine64-offline-v1";
+    const BW64_MANIFEST_CACHE = "boxedwine64-manifests-v1";
+
+    function addIsolationHeaders(response) {
+        if (!response || response.status === 0) return response;
+        const headers = new Headers(response.headers);
+        headers.set("Cross-Origin-Embedder-Policy",
+            coepCredentialless ? "credentialless" : "require-corp");
+        headers.set("Cross-Origin-Resource-Policy", "same-origin");
+        headers.set("Cross-Origin-Opener-Policy", "same-origin");
+        return new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers
+        });
+    }
+
+    async function readManifest(url) {
+        const cache = await caches.open(BW64_MANIFEST_CACHE);
+        let response;
+        try {
+            const network = await fetch(url, { cache: "no-cache" });
+            if (network.ok) {
+                await cache.put(url, network.clone());
+                response = network;
+            } else {
+                response = await cache.match(url);
+                if (!response) throw new Error("manifest HTTP " + network.status);
+            }
+        } catch (error) {
+            response = await cache.match(url);
+            if (!response) throw new Error("manifest unavailable: " + error.message);
+        }
+        return response.json();
+    }
+
+    async function assembleWasm64() {
+        const manifestUrl = new URL("boxedwine64.wasm.manifest.json", self.registration.scope).href;
+        const manifest = await readManifest(manifestUrl);
+        if (!Number.isSafeInteger(manifest.totalBytes) || manifest.totalBytes <= 0 ||
+            !Array.isArray(manifest.parts) || !manifest.parts.length ||
+            !Array.isArray(manifest.partSizes) || manifest.partSizes.length !== manifest.parts.length ||
+            manifest.partSizes.reduce((sum, size) => sum + size, 0) !== manifest.totalBytes ||
+            typeof manifest.sha256 !== "string" || !/^[a-f0-9]{64}$/i.test(manifest.sha256)) {
+            throw new Error("boxedwine64.wasm manifest is invalid");
+        }
+
+        const cache = await caches.open(BW64_CACHE + "-" + manifest.sha256.toLowerCase());
+        for (let i = 0; i < manifest.parts.length; i++) {
+            const part = manifest.parts[i];
+            if (typeof part !== "string" || !/^[a-zA-Z0-9._-]+\.part[0-9]+$/.test(part)) {
+                throw new Error("Invalid wasm chunk name in manifest");
+            }
+            const partUrl = new URL(part, self.registration.scope).href;
+            if (await cache.match(partUrl)) continue;
+            const response = await fetch(partUrl);
+            if (!response.ok) throw new Error("WASM chunk " + part + " returned HTTP " + response.status);
+            const declared = Number(response.headers.get("Content-Length"));
+            if (declared && declared !== manifest.partSizes[i]) {
+                throw new Error("WASM chunk size mismatch for " + part);
+            }
+            await cache.put(partUrl, response);
+        }
+
+        let index = 0, reader = null, total = 0;
+        const body = new ReadableStream({
+            async pull(controller) {
+                try {
+                    while (true) {
+                        if (!reader) {
+                            if (index >= manifest.parts.length) {
+                                if (total !== manifest.totalBytes) throw new Error("Assembled WASM size mismatch");
+                                controller.close();
+                                return;
+                            }
+                            const partUrl = new URL(manifest.parts[index++], self.registration.scope).href;
+                            const response = await cache.match(partUrl);
+                            if (!response || !response.body) throw new Error("Cached WASM chunk is missing");
+                            reader = response.body.getReader();
+                        }
+                        const item = await reader.read();
+                        if (item.done) {
+                            reader = null;
+                            continue;
+                        }
+                        total += item.value.byteLength;
+                        controller.enqueue(item.value);
+                        return;
+                    }
+                } catch (error) {
+                    controller.error(error);
+                }
+            }
+        });
+        return new Response(body, {
+            status: 200,
+            headers: {
+                "Content-Type": "application/wasm",
+                "Content-Length": String(manifest.totalBytes),
+                "Cache-Control": "no-store",
+                "Cross-Origin-Resource-Policy": "same-origin"
+            }
+        });
+    }
+
     self.addEventListener("fetch", function (event) {
-        const r = event.request;
-        if (r.cache === "only-if-cached" && r.mode !== "same-origin") {
+        const request = event.request;
+        if (request.method !== "GET" || new URL(request.url).origin !== self.location.origin) return;
+        const url = new URL(request.url);
+
+        if (url.pathname === new URL("boxedwine64.wasm", self.registration.scope).pathname) {
+            event.respondWith(assembleWasm64().then(addIsolationHeaders).catch(error => {
+                console.error("Boxedwine64 WASM assembly failed:", error);
+                return new Response("Boxedwine64 WASM unavailable: " + error.message, {
+                    status: 503,
+                    headers: { "Content-Type": "text/plain; charset=utf-8" }
+                });
+            }));
             return;
         }
 
-        const request = (coepCredentialless && r.mode === "no-cors")
-            ? new Request(r, { credentials: "omit" })
-            : r;
-        event.respondWith(
-            fetch(request)
-                .then((response) => {
-                    if (response.status === 0) {
-                        return response;
-                    }
+        event.respondWith((async () => {
+            const cache = await caches.open(BW64_CACHE);
+            const cached = await cache.match(request);
+            const immutable = /\.part[0-9]+$/.test(url.pathname) ||
+                url.pathname.endsWith("/boxedwine64.js") ||
+                url.pathname.endsWith("/boxedwine.css");
+            if (cached && immutable) return addIsolationHeaders(cached);
 
-                    const newHeaders = new Headers(response.headers);
-                    newHeaders.set("Cross-Origin-Embedder-Policy",
-                        coepCredentialless ? "credentialless" : "require-corp"
-                    );
-                    if (!coepCredentialless) {
-                        newHeaders.set("Cross-Origin-Resource-Policy", "cross-origin");
-                    }
-                    newHeaders.set("Cross-Origin-Opener-Policy", "same-origin");
-
-                    return new Response(response.body, {
-                        status: response.status,
-                        statusText: response.statusText,
-                        headers: newHeaders,
+            try {
+                const response = await fetch(request);
+                if (response.ok && response.type === "basic") {
+                    await cache.put(request, response.clone());
+                }
+                return addIsolationHeaders(response);
+            } catch (error) {
+                if (cached) return addIsolationHeaders(cached);
+                if (request.mode === "navigate") {
+                    return new Response("<!doctype html><title>Offline</title><p>64-bit ExeBrowser is offline and this page has not been cached yet.</p>", {
+                        status: 503,
+                        headers: { "Content-Type": "text/html; charset=utf-8" }
                     });
-                })
-                .catch((e) => console.error(e))
-        );
-    });
+                }
+                throw error;
+            }
+        })());
+    });;
 
 } else {
     (() => {
