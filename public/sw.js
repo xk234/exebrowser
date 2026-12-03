@@ -60,16 +60,23 @@ self.addEventListener("activate", event => {
 });
 
 async function prepareRootZip() {
-  const manifestCache = await caches.open("exebrowser-filesystem-manifest-v1");
+  const manifestCacheName = "exebrowser-filesystem-manifest-v1";
+  const manifestCache = await caches.open(manifestCacheName);
   let manifestResponse;
   try {
-    manifestResponse = await fetch(ROOT_MANIFEST_PATH, { cache: "no-cache" });
-    if (manifestResponse.ok) await manifestCache.put(ROOT_MANIFEST_PATH, manifestResponse.clone());
-  } catch (_) {
+    const networkManifest = await fetch(ROOT_MANIFEST_PATH, { cache: "no-cache" });
+    if (networkManifest.ok) {
+      await manifestCache.put(ROOT_MANIFEST_PATH, networkManifest.clone());
+      manifestResponse = networkManifest;
+    } else {
+      manifestResponse = await manifestCache.match(ROOT_MANIFEST_PATH);
+      if (!manifestResponse) throw new Error("Wine filesystem manifest unavailable (HTTP " + networkManifest.status + ").");
+    }
+  } catch (error) {
     manifestResponse = await manifestCache.match(ROOT_MANIFEST_PATH);
+    if (!manifestResponse) throw new Error("Wine filesystem manifest is not cached and the network is unavailable: " + error.message);
   }
-  if (!manifestResponse) throw new Error("Wine filesystem manifest is not cached and the network is unavailable.");
-  if (!manifestResponse.ok) throw new Error("Wine filesystem manifest unavailable (HTTP " + manifestResponse.status + ").");
+  if (!manifestResponse) throw new Error("Wine filesystem manifest is unavailable.");
   const manifest = await manifestResponse.json();
   if (manifest.version !== 1 || !Array.isArray(manifest.parts) || !manifest.parts.length ||
       !Number.isSafeInteger(manifest.size) || manifest.size <= 0 ||
@@ -82,7 +89,7 @@ async function prepareRootZip() {
   const cache = await caches.open(filesystemCacheName);
   // Retain only the current content-addressed filesystem cache.
   const oldCaches = await caches.keys();
-  await Promise.all(oldCaches.filter(name => name.startsWith("exebrowser-filesystem-") && name !== filesystemCacheName).map(name => caches.delete(name)));
+  await Promise.all(oldCaches.filter(name => name.startsWith("exebrowser-filesystem-") && name !== filesystemCacheName && name !== manifestCacheName).map(name => caches.delete(name)));
 
   // Cache one bounded part at a time; completed parts survive reloads.
   for (const part of manifest.parts) {
