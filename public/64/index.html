@@ -105,6 +105,13 @@
 
       <button type="button" onclick="window.downloadSavedFiles && window.downloadSavedFiles()">⤓ Download my files</button>
       <span class="tbhint">zips your saved files (Z:\home\username + Documents/Desktop) — save from the app first</span>
+      <label class="tbhint" for="exportGuestPath">Export guest path</label>
+      <input id="exportGuestPath" type="text" placeholder="C:\Apps\MyApp or C:\Apps\MyApp\app.exe" style="max-width:24em">
+      <button type="button" onclick="window.bw64ExportZip && window.bw64ExportZip(document.getElementById('exportGuestPath').value)">⬇ Export folder / file as ZIP</button>
+      <button type="button" onclick="window.bw64ExportExe && window.bw64ExportExe(document.getElementById('exportGuestPath').value)">⬇ Export .exe</button>
+      <span class="tbhint">For imported apps use C:\Apps\AppName; append the executable filename to download one .exe.</span>
+      <button type="button" onclick="window.exeBrowserClearOriginData && window.exeBrowserClearOriginData()">🗑 Clear all data for this origin</button>
+      <span class="tbhint">Clears saves, imported apps, Wine prefix, offline caches, and service workers for this website.</span>
       <!-- Upload-your-own .exe: write the picked file into the sandbox and run it.
            The hidden file input is triggered by the button; on change we hand the
            File to window.uploadAndRunExe (wine64-launcher.js). -->
@@ -178,10 +185,11 @@
          loader (/load-exe/#handoff), via the same IndexedDB mailbox the DOS
          player uses — picked up in wine64-launcher.js. -->
     <script src="/handoff.js?v=1"></script>
+    <script src="/origin-tools.js?v=1"></script>
     <!-- The launcher self-boots on load (reads ?p / ?boot / ?novideo, then boots
          the wasm module behind the COI gate). It also defines window.launchApp
          for in-page app switching and window.downloadSavedFiles. -->
     <script src="runtime-version.js"></script>
-    <script src="wine64-launcher.js"></script>
+    <script src="wine64-launcher.js?v=2"></script>
   </body>
 </html>
