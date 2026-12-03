@@ -1,5 +1,5 @@
 # Cloudflare Pages project config for exebrowser.com
-# Pages Git build command: `node scripts/chunk-wine-root.mjs` (generates static ZIP chunks).
+# Pages Git build command: `npm run build` (generates 32-bit and 64-bit static payloads).
 # Build output directory: `public`.
 # Manual static deploy: `wrangler pages deploy public --project-name=exebrowser`
 
