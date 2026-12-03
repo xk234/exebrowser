@@ -72,6 +72,14 @@ if (typeof window === 'undefined') {
     async function assembleWasm64() {
         const manifestUrl = new URL("boxedwine64.wasm.manifest.json", self.registration.scope).href;
         const manifest = await readManifest(manifestUrl);
+        const requestedHash = new URL(self.location.href).searchParams.get("v");
+        // Emscripten's locateFile() supplies the JS-pinned wasm hash as ?v=.
+        // Refuse to instantiate a different manifest's binary if caches/CDN
+        // ever hand us a mixed deployment.
+        if (requestedHash && requestedHash.toLowerCase() !== String(manifest.sha256 || "").toLowerCase()) {
+            throw new Error("WASM version mismatch: page requested " + requestedHash +
+                " but the deployed manifest is " + manifest.sha256);
+        }
         if (!Number.isSafeInteger(manifest.totalBytes) || manifest.totalBytes <= 0 ||
             !Array.isArray(manifest.parts) || !manifest.parts.length ||
             !Array.isArray(manifest.partSizes) || manifest.partSizes.length !== manifest.parts.length ||
