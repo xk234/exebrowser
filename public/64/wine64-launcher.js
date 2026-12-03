@@ -727,6 +727,70 @@
     // Expose so the HTML button's onclick can reach it.
     window.downloadSavedFiles = downloadSavedFiles;
 
+    // Export an installed/imported guest file or folder without exposing the
+    // rest of the Wine prefix. Accept Windows C:\ / Z:\ paths or absolute VFS paths.
+    function resolveExportPath(input) {
+        var value = String(input || "").trim().replace(/\\/g, "/");
+        if (!value || value.split("/").indexOf("..") >= 0) throw new Error("Enter a valid guest path.");
+        if (/^C:\//i.test(value)) value = ROOT + "/home/username/.wine/drive_c/" + value.slice(3);
+        else if (/^Z:\//i.test(value)) value = ROOT + "/" + value.slice(3);
+        else if (!value.startsWith("/")) throw new Error("Use a Windows path such as C:\\Apps\\MyApp or an absolute VFS path.");
+        return value.replace(/\/+/g, "/").replace(/\/$/, "");
+    }
+    function collectExportTree(dir, relative, out, state) {
+        if (out.length > 5000) throw new Error("That folder contains too many files (limit: 5,000).");
+        var names = getFS().readdir(dir);
+        names.forEach(function (name) {
+            if (name === "." || name === "..") return;
+            var full = dir + "/" + name, rel = relative ? relative + "/" + name : name;
+            if (fsIsDir(full)) collectExportTree(full, rel, out, state);
+            else {
+                var data = readFileSafe(full);
+                if (data === null) return;
+                state.bytes += data.byteLength || data.length || 0;
+                if (state.bytes > 256 * 1024 * 1024) throw new Error("Export is over the 256 MB safety limit.");
+                out.push({ name: rel, data: data });
+            }
+        });
+    }
+    function downloadGuestExport(input, asExe) {
+        if (!window.Module || !getFS()) {
+            alert("Filesystem not ready yet — launch an app first.");
+            return;
+        }
+        try {
+            var path = resolveExportPath(input), FS = getFS(), stat = FS.stat(path);
+            if (FS.isDir(stat.mode)) {
+                if (asExe) throw new Error("That path is a folder. Use Export folder as ZIP.");
+                var files = [], state = { bytes: 0 };
+                collectExportTree(path, path.split("/").pop(), files, state);
+                if (!files.length) throw new Error("No files found in that folder.");
+                var zip = buildStoreZip(files);
+                var zipUrl = URL.createObjectURL(zip), zipA = document.createElement("a");
+                zipA.href = zipUrl; zipA.download = (path.split("/").pop() || "app") + ".zip";
+                document.body.appendChild(zipA); zipA.click(); zipA.remove();
+                setTimeout(function () { URL.revokeObjectURL(zipUrl); }, 30000);
+                setStatusText("Exported " + files.length + " file(s) as ZIP.");
+            } else {
+                if (!/\.exe$/i.test(path) && asExe) throw new Error("The selected file does not end in .exe.");
+                var data = readFileSafe(path);
+                if (data === null) throw new Error("Could not read that file.");
+                if (data.byteLength > 256 * 1024 * 1024) throw new Error("File is over the 256 MB safety limit.");
+                var blob = new Blob([data], { type: asExe ? "application/vnd.microsoft.portable-executable" : "application/octet-stream" });
+                var url = URL.createObjectURL(blob), a = document.createElement("a");
+                a.href = url; a.download = path.split("/").pop();
+                document.body.appendChild(a); a.click(); a.remove();
+                setTimeout(function () { URL.revokeObjectURL(url); }, 30000);
+                setStatusText("Exported " + a.download + ".");
+            }
+        } catch (e) {
+            alert("Export failed: " + (e && e.message ? e.message : e));
+        }
+    }
+    window.bw64ExportZip = function (path) { downloadGuestExport(path, false); };
+    window.bw64ExportExe = function (path) { downloadGuestExport(path, true); };
+
+
     // --- upload-your-own .exe ----------------------------------------------
     // Let the user run a Windows .exe they bring themselves (sidesteps the
     // bundling/licensing problem — IrfanView/Sysinternals/etc are free but not
