@@ -185,25 +185,46 @@ async function downloadSmallAsset(name, asset) {
 async function main() {
   await mkdir(OUT, { recursive: true });
 
-  // Fetch the matching Emscripten glue + wasm from the upstream public Pages
-  // build. Re-hosting them under /64/ keeps the actual browser request same-origin
-  // and lets the service worker assemble the split wasm without CORS/COEP issues.
-  const jsResponse = await fetchOk(PAGES_BASE + "/boxedwine64.js", "upstream boxedwine64.js");
+  // Pin the glue + wasm pair to one upstream source revision. Query-string
+  // cache-busters prevent a Pages/CDN edge from mixing an older JS glue file
+  // with a newer wasm binary served under the same stable filenames.
+  const revisionResponse = await fetch("https://api.github.com/repos/andrewnakas/Boxedwine64/commits/master", {
+    headers: { "User-Agent": "xk234-exebrowser-static-build", "Accept": "application/vnd.github+json" }
+  });
+  if (!revisionResponse.ok) throw new Error("Could not resolve upstream Boxedwine64 revision: HTTP " + revisionResponse.status);
+  const upstreamRevision = (await revisionResponse.json()).sha;
+  if (typeof upstreamRevision !== "string" || !/^[a-f0-9]{40}$/i.test(upstreamRevision)) {
+    throw new Error("Upstream Boxedwine64 revision response was invalid.");
+  }
+  const assetVersion = "?v=" + upstreamRevision;
+  const jsResponse = await fetchOk(PAGES_BASE + "/boxedwine64.js" + assetVersion, "upstream boxedwine64.js");
   const jsChunks = [];
   let jsSize = 0;
+  const jsHash = sha256();
   for await (const chunk of jsResponse.body) {
     const bytes = Buffer.from(chunk);
     jsChunks.push(bytes);
+    jsHash.update(bytes);
     jsSize += bytes.length;
     if (jsSize > CHUNK_BYTES) throw new Error("boxedwine64.js exceeds the 20 MiB direct-file limit.");
   }
+  if (!jsSize) throw new Error("upstream boxedwine64.js was empty.");
+  const jsSha256 = jsHash.digest("hex");
   await writeFile(path.join(OUT, "boxedwine64.js"), Buffer.concat(jsChunks));
-  console.log("Updated boxedwine64.js (" + jsSize.toLocaleString() + " bytes).");
+  console.log("Updated boxedwine64.js (" + jsSize.toLocaleString() + " bytes, sha256 " + jsSha256 + ").");
 
-  await writeChunked("boxedwine64.wasm", [{
-    url: PAGES_BASE + "/boxedwine64.wasm",
+  const wasmManifest = await writeChunked("boxedwine64.wasm", [{
+    url: PAGES_BASE + "/boxedwine64.wasm" + assetVersion,
     label: "upstream boxedwine64.wasm"
   }]);
+  const runtimeVersion = {
+    upstreamRevision,
+    jsSha256,
+    wasmSha256: wasmManifest.sha256
+  };
+  await writeFile(path.join(OUT, "runtime-version.js"),
+    "window.BW64_RUNTIME_VERSION = " + JSON.stringify(runtimeVersion) + ";\\n");
+  console.log("Pinned JS/WASM pair to upstream revision " + upstreamRevision + ".");
 
   // Rootfs is expensive to build, so consume the upstream project's published
   // rootfs-pages release. Verify every downloaded asset against GitHub's SHA256
