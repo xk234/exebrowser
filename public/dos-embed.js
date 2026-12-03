@@ -1634,6 +1634,9 @@
         }
       },
       play: () => play("byo"),
+      // Export tools read the staged virtual ZIP without another upload path.
+      getBundle: () => cfg.bundle,
+      getName: () => cfg.appName,
     };
     playBtn.hidden = true;
     document.dispatchEvent(new Event("dosembed:ready"));
