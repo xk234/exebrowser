@@ -38,7 +38,6 @@
 // filled it. Without the bump, installed users keep the previous worker and
 // none of this ships to the people it was written for.
 const CACHE = "exebrowser-shell-v3";
-const FILESYSTEM_CACHE = "exebrowser-filesystem-v1";
 const ROOT_ZIP_PATH = "/api/fs/fullWine1.7.55-v8.zip";
 const ROOT_MANIFEST_PATH = "/fs-parts/manifest.json";
 const OFFLINE_URL = "/offline/index.html";
@@ -55,20 +54,27 @@ self.addEventListener("install", event => {
 self.addEventListener("activate", event => {
   event.waitUntil(
     caches.keys()
-      .then(keys => Promise.all(keys.filter(k => k !== CACHE && k.startsWith("exebrowser-")).map(k => caches.delete(k))))
+      .then(keys => Promise.all(keys.filter(k => k !== CACHE && k.startsWith("exebrowser-shell-")).map(k => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
 
 async function prepareRootZip() {
-  const cache = await caches.open(FILESYSTEM_CACHE);
   const manifestResponse = await fetch(ROOT_MANIFEST_PATH);
   if (!manifestResponse.ok) throw new Error("Wine filesystem manifest unavailable (HTTP " + manifestResponse.status + ").");
   const manifest = await manifestResponse.json();
   if (manifest.version !== 1 || !Array.isArray(manifest.parts) || !manifest.parts.length ||
-      !Number.isSafeInteger(manifest.size) || manifest.size <= 0) {
+      !Number.isSafeInteger(manifest.size) || manifest.size <= 0 ||
+      typeof manifest.sha256 !== "string" || !/^[a-f0-9]{64}$/i.test(manifest.sha256) ||
+      manifest.parts.reduce((sum, part) => sum + (Number(part && part.size) || 0), 0) !== manifest.size) {
     throw new Error("Wine filesystem manifest is invalid.");
   }
+
+  const filesystemCacheName = "exebrowser-filesystem-" + manifest.sha256.toLowerCase();
+  const cache = await caches.open(filesystemCacheName);
+  // Retain only the current content-addressed filesystem cache.
+  const oldCaches = await caches.keys();
+  await Promise.all(oldCaches.filter(name => name.startsWith("exebrowser-filesystem-") && name !== filesystemCacheName).map(name => caches.delete(name)));
 
   // Cache one bounded part at a time; completed parts survive reloads.
   for (const part of manifest.parts) {
@@ -94,25 +100,28 @@ async function prepareRootZip() {
   return new Response(new ReadableStream({
     async pull(controller) {
       try {
-        while (!reader) {
-          if (index >= manifest.parts.length) {
-            if (total !== manifest.size) throw new Error("Assembled ZIP size does not match its manifest.");
-            controller.close();
-            return;
+        while (true) {
+          if (!reader) {
+            if (index >= manifest.parts.length) {
+              if (total !== manifest.size) throw new Error("Assembled ZIP size does not match its manifest.");
+              controller.close();
+              return;
+            }
+            const part = manifest.parts[index++];
+            const partUrl = new URL("/fs-parts/" + part.name, self.location.origin).href;
+            const response = await cache.match(partUrl);
+            if (!response || !response.body) throw new Error("A cached filesystem part is missing: " + part.name);
+            reader = response.body.getReader();
           }
-          const part = manifest.parts[index++];
-          const partUrl = new URL("/fs-parts/" + part.name, self.location.origin).href;
-          const response = await cache.match(partUrl);
-          if (!response || !response.body) throw new Error("A cached filesystem part is missing: " + part.name);
-          reader = response.body.getReader();
+          const item = await reader.read();
+          if (item.done) {
+            reader = null;
+            continue;
+          }
+          total += item.value.byteLength;
+          controller.enqueue(item.value);
+          return;
         }
-        const item = await reader.read();
-        if (item.done) {
-          reader = null;
-          return this.pull(controller);
-        }
-        total += item.value.byteLength;
-        controller.enqueue(item.value);
       } catch (error) {
         controller.error(error);
       }
