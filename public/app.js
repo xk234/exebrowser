@@ -33,9 +33,9 @@
   // (18R2, win3x) ship their own runtime under /boxedwine/build/<name>/.
   const WINE_VARIANTS = {
     default: {
-      label: "Wine 1.7.55 — Win32 (default, range-fetched)",
+      label: "Wine 1.7.55 — Win32 (default, cached filesystem)",
       runtimeBase: "/boxedwine/build/default/",
-      loadMode: "ondemand",
+      loadMode: "inline",
       rootBaseUrl: "/api/fs/",
       rootBasename: "fullWine1.7.55-v8",
       overlayBaseUrl: "/boxedwine/apps/",
@@ -282,6 +282,30 @@
       fetchStatusTimer = null;
       setFetchStatusText(T("wineFetchedSoFar", "Fetched {amount} of runtime files so far…", { amount: formatBytes(xhrBytesFetched) }));
     }, 300);
+  }
+
+  // Ensure the service worker controls this page before the first root ZIP
+  // request. It assembles static chunks and caches each part.
+  async function ensureOfflineFilesystemWorker() {
+    if (!("serviceWorker" in navigator)) {
+      throw new Error("This browser does not support the offline filesystem service worker.");
+    }
+    await navigator.serviceWorker.register("/sw.js");
+    await navigator.serviceWorker.ready;
+    if (!navigator.serviceWorker.controller) {
+      await new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => {
+          navigator.serviceWorker.removeEventListener("controllerchange", changed);
+          reject(new Error("The offline filesystem service worker did not take control. Reload the page and try again."));
+        }, 10000);
+        function changed() {
+          clearTimeout(timeout);
+          navigator.serviceWorker.removeEventListener("controllerchange", changed);
+          resolve();
+        }
+        navigator.serviceWorker.addEventListener("controllerchange", changed);
+      });
+    }
   }
 
   // ─── XHR interception ──────────────────────────────────────────────────
@@ -1609,6 +1633,10 @@
 
     try {
       keepCanvasReadable();
+      if (activeVariant().rootBasename === "fullWine1.7.55-v8") {
+        setStatus("Preparing offline Wine filesystem…");
+        await ensureOfflineFilesystemWorker();
+      }
       installXhrInterceptor();
       resetFetchProgress();
       await loadBoxedwineDeps();
