@@ -1392,6 +1392,47 @@
     }
   }
 
+  function downloadBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = filename;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+
+  async function exportStagedZip() {
+    if (!state.stagedFiles.length) {
+      log("Load an app, game, folder, or ZIP first to export it.", "warn");
+      return;
+    }
+    if (typeof JSZip === "undefined") throw new Error("ZIP support is not ready yet.");
+    const zip = new JSZip();
+    for (const file of state.stagedFiles) {
+      const safe = sanitizeRelPath(file.path);
+      if (safe) zip.file(safe, file.bytes);
+    }
+    const bytes = await zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
+    const base = (state.pickedExe?.originalName || "exebrowser-app").replace(/[^a-z0-9._-]+/gi, "_").replace(/\.exe$/i, "");
+    downloadBlob(new Blob([bytes], { type: "application/zip" }), base + "-package.zip");
+    log("Exported " + state.stagedFiles.length + " staged file(s) as ZIP.");
+  }
+
+  function exportStagedExe() {
+    const picked = state.pickedExe;
+    if (!picked) {
+      log("Choose an EXE first.", "warn");
+      return;
+    }
+    const file = state.stagedFiles.find(f => f.path === picked.path);
+    if (!file) {
+      log("The selected EXE is not available in the staged files.", "error");
+      return;
+    }
+    const name = (picked.originalName || picked.path.split("/").pop() || "app.exe").replace(/[^a-z0-9._-]+/gi, "_");
+    downloadBlob(new Blob([file.bytes], { type: "application/vnd.microsoft.portable-executable" }), name);
+    log("Exported " + name + ".");
+  }
+
   async function buildAppZip() {
     if (typeof JSZip === "undefined") {
       throw new Error("JSZip not loaded — boot Wine first.");
@@ -1861,6 +1902,8 @@
     // Boot the engine and run the staged entry EXE. Same path as the Run button.
     run: bootAndRun,
     saveFiles: () => persistWineLayers("manual"),
+    exportStagedZip,
+    exportStagedExe,
     // Hand the staged upload to the experimental 64-bit page via the handoff
     // mailbox — used by the preflight banner's x64 link and by embed.js's
     // variant <select> when x64 is picked proactively.
