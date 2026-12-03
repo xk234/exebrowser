@@ -1168,11 +1168,9 @@
       <div class="export-tools" style="display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.75rem">
         <button type="button" onclick="window.ExeBrowser && window.ExeBrowser.exportStagedZip().catch(e => alert('ZIP export failed: ' + e.message))">⬇ Export loaded app as ZIP</button>
         <button type="button" onclick="window.ExeBrowser && window.ExeBrowser.exportStagedExe()">⬇ Export selected EXE</button>
-        <button type="button" onclick="window.ExeBrowser && window.ExeBrowser.exportStandalone().catch(e => alert('Standalone export failed: ' + e.message))">⬇ Export entire project as single HTML</button>
         <button type="button" id="singlefileExportBtn">⬇ Export standalone HTML</button>
       </div>
       <p class="muted small">Exports the files you loaded into the runner. ZIP keeps the folder structure; EXE exports only the selected executable.</p>
-      <p class="muted small">Standalone HTML bundles the 32-bit Wine runtime, Wine filesystem, and loaded app files. Boot Wine once before exporting; the resulting file is designed to run offline from file://.</p>
       <button type="button" class="danger" onclick="window.exeBrowserClearOriginData && window.exeBrowserClearOriginData()">🗑 Clear all data for this origin</button>
       <p class="muted small">Clears saved games, app files, Wine data, offline caches, and service workers for this website. Downloaded files on your device are not deleted.</p>
       <p class="muted small">Captures everything the running app wrote to its in-memory C:\ — useful for installers, save files, generated content. Won't include the read-only Wine system files.</p>
@@ -1473,7 +1471,6 @@
 <dialog id="singlefileDialog" style="max-width:540px;width:calc(100% - 28px);max-height:90vh;overflow:auto;background:#1a1816;color:#f1ece4;border:1px solid #51463e;border-radius:12px;padding:20px"><form id="singlefileForm"><h2>Standalone HTML export</h2><p class="muted">Bundles Wine 1.7.55, the complete Wine filesystem, WebAssembly runtime, and your loaded app into one compressed HTML file.</p><label>Preset<select id="singlefilePreset" style="display:block;width:100%;margin:5px 0 12px;padding:8px;background:#0e0d0b;color:#f1ece4"><option value="full">Full runner</option><option value="screen">App display only</option><option value="console">Console only</option><option value="custom">Custom</option></select></label><label>Browser tab title<input id="singlefileTitle" value="ExeBrowser Standalone" style="display:block;width:100%;margin:5px 0 12px;padding:8px;background:#0e0d0b;color:#f1ece4"></label><label>Favicon data URI (optional)<input id="singlefileFavicon" placeholder="data:image/png;base64,..." style="display:block;width:100%;margin:5px 0 12px;padding:8px;background:#0e0d0b;color:#f1ece4"></label><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:16px 0"><label><input type="checkbox" id="singlefileToolbar" checked> Toolbar</label><label><input type="checkbox" id="singlefileScreen" checked> App display</label><label><input type="checkbox" id="singlefileConsole" checked> Runtime console</label><label><input type="checkbox" id="singlefileStatus" checked> Status line</label></div><p class="muted small">First export downloads the Wine filesystem and runtime. The saved HTML is designed for file:/// without network access. Large exports need substantial free memory.</p><div style="display:flex;justify-content:flex-end;gap:8px;margin-top:18px"><button type="button" id="singlefileCancel">Cancel</button><button type="submit" id="singlefileSubmit" class="primary">Export standalone HTML</button></div></form></dialog>
 <script src="/origin-tools.js?v=1"></script>
 <script src="/singlefile.js?v=5"></script>
-<script src="/singlefile-export.js?v=2"></script>
 <script src="/app.js?v=28"></script>
 <script>
 // Quick-launch: catalogue of hosted, license-clean apps.
