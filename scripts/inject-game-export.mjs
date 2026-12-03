@@ -10,6 +10,7 @@ function walk(dir) {
     if (!name.endsWith(".html")) continue;
     if (!(rel.startsWith("run/") || rel === "dos-emulator/index.html")) continue;
     let html = readFileSync(path, "utf8"); scanned++;
+    html = html.replaceAll("/dos-embed.js?v=38", "/dos-embed.js?v=39");
     if (!/id=["'](?:dos-embed|exe-embed)["']|class=["'][^"']*iframe-embed-wrap/.test(html)) continue;
     if (html.includes("/game-export.js?v=1")) continue;
     const tag = '\n<script src="/game-export.js?v=1"></script>\n';
