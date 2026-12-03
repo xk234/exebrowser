@@ -179,7 +179,7 @@ if (typeof window === 'undefined') {
                 throw error;
             }
         })());
-    });;
+    });
 
 } else {
     (() => {
@@ -227,6 +227,38 @@ if (typeof window === 'undefined') {
             if (coi.shouldDeregister()) {
                 n.serviceWorker.controller.postMessage({ type: "deregister" });
             }
+        }
+
+        // Even when Cloudflare Pages already supplies COOP/COEP, install this
+        // more-specific /64/ worker: it assembles split wasm and caches rootfs
+        // chunks. A root-scope PWA worker may already control the page, so check
+        // the controller script rather than just controller presence.
+        const ownWorkerPath = new URL(window.document.currentScript.src).pathname;
+        const controllerPath = controlling ? new URL(controlling.scriptURL).pathname : "";
+        if (window.crossOriginIsolated === true && n.serviceWorker &&
+            controllerPath !== ownWorkerPath &&
+            !window.sessionStorage.getItem("coi64ScopedWorkerReloaded")) {
+            n.serviceWorker.register(window.document.currentScript.src).then((registration) => {
+                const reloadForScope = () => {
+                    if (!registration.active) return;
+                    window.sessionStorage.setItem("coi64ScopedWorkerReloaded", "1");
+                    window.location.reload();
+                };
+                if (registration.active) {
+                    reloadForScope();
+                } else {
+                    const worker = registration.installing || registration.waiting;
+                    if (worker) worker.addEventListener("statechange", () => {
+                        if (worker.state === "activated") reloadForScope();
+                    });
+                }
+            }).catch((err) => {
+                !coi.quiet && console.error("64-bit offline worker failed to register:", err);
+            });
+            return;
+        }
+        if (controllerPath === ownWorkerPath) {
+            window.sessionStorage.removeItem("coi64ScopedWorkerReloaded");
         }
 
         // If we're already coi: do nothing. Perhaps it's due to this script doing its job, or COOP/COEP are
