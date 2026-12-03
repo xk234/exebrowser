@@ -1108,13 +1108,11 @@
 
   <section class="card" id="boot-section">
     <h2><span class="step-num">1</span> Boot Wine</h2>
-    <p>First boot downloads ~12&nbsp;MB of runtime + on-demand Wine filesystem. Cached after that.</p>
+    <p>First boot downloads the ~50&nbsp;MB Win32 Wine filesystem in chunks plus the runtime. The service worker caches it for offline launches.</p>
     <div class="boot-options">
       <label for="wineVariant"><strong>Wine variant:</strong></label>
       <select id="wineVariant">
-        <option value="default" selected>Wine 1.7.55 · Win32 (default, fast, ~50 MB range-fetched)</option>
-        <option value="gecko">Wine 1.7.55 · Win32 + Gecko MSI bundled (~80 MB, for IE/HTML apps)</option>
-        <option value="win3x">Wine 3.1 · Win 3.x 16-bit only (inline, ~20 MB)</option>
+        <option value="default" selected>Wine 1.7.55 · Win32 (default, ~50 MB, offline-cached)</option>
         <option value="r18">Boxedwine 18R2 · alt runtime, same Wine era (experimental, ~19 MB)</option>
         <option value="x64">wine64 · 64-bit Windows (Boxedwine64, experimental, ~210 MB)</option>
       </select>
