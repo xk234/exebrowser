@@ -1,0 +1,8 @@
+{
+  "name": "exebrowser-static",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": {
+    "build": "node scripts/chunk-wine-root.mjs"
+  }
+}
