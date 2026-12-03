@@ -151,19 +151,66 @@ if (typeof window === 'undefined') {
         const keyUrl = new URL(request.url);
         keyUrl.searchParams.set("__bw64_range", range);
         const key = new Request(keyUrl.href, { method: "GET" });
-        const cache = await caches.open("boxedwine64-range-cache-v3");
-        const cached = await cache.match(key);
-        function asPartial(response) {
+        const rangeCache = await caches.open("boxedwine64-range-cache-v4");
+        const fullCache = await caches.open(BW64_CACHE);
+
+        function makePartial(bytes, start, end, total, sourceHeaders) {
             const headers = new Headers({
-                "Content-Type": response.headers.get("Content-Type") || "application/octet-stream",
-                "Content-Length": response.headers.get("Content-Length") || "",
-                "Content-Range": response.headers.get("X-BW64-Content-Range") || "",
+                "Content-Type": sourceHeaders.get("Content-Type") || "application/octet-stream",
+                "Content-Length": String(bytes.byteLength),
+                "Content-Range": "bytes " + start + "-" + end + "/" + total,
                 "Accept-Ranges": "bytes",
+                "Cache-Control": "public, max-age=31536000, immutable",
                 "Cross-Origin-Resource-Policy": "same-origin"
             });
-            return addIsolationHeaders(new Response(response.body, { status: 206, headers }));
+            return addIsolationHeaders(new Response(bytes, { status: 206, headers }));
         }
-        if (cached) return asPartial(cached);
+
+        function parseRange(value, total) {
+            const match = /^bytes=(\\d*)-(\\d*)$/.exec(value || "");
+            if (!match || (!match[1] && !match[2])) return null;
+            let start, end;
+            if (!match[1]) {
+                const suffix = Number(match[2]);
+                if (!Number.isSafeInteger(suffix) || suffix <= 0) return null;
+                start = Math.max(0, total - suffix);
+                end = total - 1;
+            } else {
+                start = Number(match[1]);
+                end = match[2] ? Number(match[2]) : total - 1;
+            }
+            if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
+                start < 0 || end < start || start >= total) return null;
+            return { start, end: Math.min(end, total - 1) };
+        }
+
+        async function fromFullResponse(response) {
+            const bytes = await response.arrayBuffer();
+            const parsed = parseRange(range, bytes.byteLength);
+            if (!parsed) {
+                return new Response(null, {
+                    status: 416,
+                    headers: { "Content-Range": "bytes */" + bytes.byteLength }
+                });
+            }
+            const slice = bytes.slice(parsed.start, parsed.end + 1);
+            return makePartial(slice, parsed.start, parsed.end, bytes.byteLength, response.headers);
+        }
+
+        const cachedRange = await rangeCache.match(key);
+        if (cachedRange) {
+            const bytes = await cachedRange.arrayBuffer();
+            const contentRange = cachedRange.headers.get("X-BW64-Content-Range") || "";
+            const match = /^bytes (\\d+)-(\\d+)\\/(\\d+)$/.exec(contentRange);
+            if (match) return makePartial(bytes, Number(match[1]), Number(match[2]), Number(match[3]), cachedRange.headers);
+        }
+
+        // Prefer a previously downloaded complete chunk. Cloudflare Pages may
+        // answer Range requests with HTTP 200 (full object) instead of 206;
+        // slicing that cached object here gives Boxedwine the 206 it requires.
+        const cachedFull = await fullCache.match(new Request(request.url, { method: "GET" }));
+        if (cachedFull) return fromFullResponse(cachedFull);
+
         const response = await fetch(request);
         if (response.status === 206) {
             const contentRange = response.headers.get("Content-Range");
@@ -174,8 +221,16 @@ if (typeof window === 'undefined') {
                     "Content-Length": String(bytes.byteLength),
                     "X-BW64-Content-Range": contentRange
                 });
-                await cache.put(key, new Response(bytes, { status: 200, headers: storedHeaders }));
+                await rangeCache.put(key, new Response(bytes, { status: 200, headers: storedHeaders }));
             }
+            return addIsolationHeaders(response);
+        }
+
+        if (response.status === 200) {
+            // Cache the whole <=20 MiB chunk once. This is also the fallback
+            // for the final, shorter chunk when the static host ignores Range.
+            await fullCache.put(new Request(request.url, { method: "GET" }), response.clone());
+            return fromFullResponse(response);
         }
         return addIsolationHeaders(response);
     }
