@@ -1193,6 +1193,15 @@
         window.Module = {
             arguments: [],
             canvas: canvas,
+            // Keep the Emscripten glue and wasm binary on the exact same
+            // content-addressed build. This avoids stale CDN/browser cache pairs.
+            locateFile: function (path, prefix) {
+                var version = window.BW64_RUNTIME_VERSION || {};
+                if (/\\.wasm$/.test(path) && version.wasmSha256) {
+                    return (prefix || "") + path + "?v=" + encodeURIComponent(version.wasmSha256);
+                }
+                return (prefix || "") + path;
+            },
             preRun: [function () {
                 // Inside preRun the `Module` identifier is the LIVE Emscripten
                 // module (the one that actually owns FS / run dependencies), which
@@ -1242,7 +1251,8 @@
             var s = document.createElement("script");
             s.id = "boxedwine64-module-script";
             s.async = true;
-            s.src = "boxedwine64.js";
+            var version = window.BW64_RUNTIME_VERSION || {};
+            s.src = "boxedwine64.js" + (version.jsSha256 ? "?v=" + encodeURIComponent(version.jsSha256) : "");
             document.body.appendChild(s);
         }
         if (window.crossOriginIsolated || typeof window.crossOriginIsolated === "undefined") {
