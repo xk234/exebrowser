@@ -1411,7 +1411,7 @@
       const safe = sanitizeRelPath(file.path);
       if (safe) zip.file(safe, file.bytes);
     }
-    const bytes = await zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
+    const bytes = await Promise.resolve(zip.generate({ type: "uint8array", compression: "DEFLATE" }));
     const base = (state.pickedExe?.originalName || "exebrowser-app").replace(/[^a-z0-9._-]+/gi, "_").replace(/\.exe$/i, "");
     downloadBlob(new Blob([bytes], { type: "application/zip" }), base + "-package.zip");
     log("Exported " + state.stagedFiles.length + " staged file(s) as ZIP.");
