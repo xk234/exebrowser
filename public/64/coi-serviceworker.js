@@ -167,7 +167,7 @@ if (typeof window === 'undefined') {
         }
 
         function parseRange(value, total) {
-            const match = /^bytes=(\\d*)-(\\d*)$/.exec(value || "");
+            const match = /^bytes=(\d*)-(\d*)$/.exec(value || "");
             if (!match || (!match[1] && !match[2])) return null;
             let start, end;
             if (!match[1]) {
@@ -201,7 +201,7 @@ if (typeof window === 'undefined') {
         if (cachedRange) {
             const bytes = await cachedRange.arrayBuffer();
             const contentRange = cachedRange.headers.get("X-BW64-Content-Range") || "";
-            const match = /^bytes (\\d+)-(\\d+)\\/(\\d+)$/.exec(contentRange);
+            const match = /^bytes (\d+)-(\d+)\\/(\d+)$/.exec(contentRange);
             if (match) return makePartial(bytes, Number(match[1]), Number(match[2]), Number(match[3]), cachedRange.headers);
         }
 
