@@ -37,7 +37,7 @@
 // other exebrowser-* cache, so an old shell can never outlive the code that
 // filled it. Without the bump, installed users keep the previous worker and
 // none of this ships to the people it was written for.
-const CACHE = "exebrowser-shell-v3";
+const CACHE = "exebrowser-shell-v4";
 const ROOT_ZIP_PATH = "/api/fs/fullWine1.7.55-v8.zip";
 const ROOT_MANIFEST_PATH = "/fs-parts/manifest.json";
 const OFFLINE_URL = "/offline/index.html";
@@ -45,8 +45,14 @@ const OFFLINE_URL = "/offline/index.html";
 self.addEventListener("install", event => {
   event.waitUntil(
     caches.open(CACHE)
-      .then(c => c.add(new Request(OFFLINE_URL, { cache: "reload" })))
-      .catch(() => { /* no offline page is survivable; a failed install is not */ })
+      .then(async c => {
+        // Seed the app page and its offline fallback. Other same-origin assets
+        // are cached automatically as the user visits/loads them.
+        await Promise.allSettled([
+          c.add(new Request(OFFLINE_URL, { cache: "reload" })),
+          c.add(new Request("/", { cache: "reload" }))
+        ]);
+      })
       .then(() => self.skipWaiting())
   );
 });
@@ -150,7 +156,8 @@ self.addEventListener("fetch", event => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Inline Boxedwine loading uses asynchronous XHR; synchronous XHR bypasses SW.
+  // Assemble the default Wine filesystem from static chunks. The completed
+  // chunks are cached separately, so this remains usable without the network.
   if (url.pathname === ROOT_ZIP_PATH) {
     event.respondWith(prepareRootZip().catch(error => new Response(
       "Wine filesystem unavailable: " + error.message,
@@ -159,14 +166,31 @@ self.addEventListener("fetch", event => {
     return;
   }
 
-  if (req.mode !== "navigate") return;
+  // Leave cross-origin-isolated apps, game frames, and dynamic API routes
+  // alone. Everything else same-origin is cached for faster/offline revisits.
   if (/^\/(64|apps|api)\//.test(url.pathname)) return;
-  event.respondWith(
-    fetch(req).catch(() =>
-      caches.match(OFFLINE_URL).then(hit => hit || new Response(
-        "<!doctype html><title>Offline</title><p>You are offline.</p>",
-        { status: 503, headers: { "Content-Type": "text/html; charset=utf-8" } }
-      ))
-    )
-  );
+  if (req.headers.has("range")) return;
+
+  event.respondWith((async () => {
+    const cache = await caches.open(CACHE);
+    const cached = await cache.match(req);
+    if (cached) return cached;
+
+    try {
+      const response = await fetch(req);
+      if (response.ok && response.type === "basic" &&
+          !/no-store/i.test(response.headers.get("Cache-Control") || "")) {
+        event.waitUntil(cache.put(req, response.clone()));
+      }
+      return response;
+    } catch (error) {
+      if (req.mode === "navigate") {
+        return (await cache.match("/")) || (await cache.match(OFFLINE_URL)) || new Response(
+          "<!doctype html><title>Offline</title><p>You are offline.</p>",
+          { status: 503, headers: { "Content-Type": "text/html; charset=utf-8" } }
+        );
+      }
+      throw error;
+    }
+  })());
 });
