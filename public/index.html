@@ -1165,6 +1165,11 @@
     </div>
     <div class="screen-actions">
       <button id="saveStateBtn" type="button" disabled>Download files written by this app</button>
+      <div class="export-tools" style="display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.75rem">
+        <button type="button" onclick="window.ExeBrowser && window.ExeBrowser.exportStagedZip().catch(e => alert('ZIP export failed: ' + e.message))">⬇ Export loaded app as ZIP</button>
+        <button type="button" onclick="window.ExeBrowser && window.ExeBrowser.exportStagedExe()">⬇ Export selected EXE</button>
+      </div>
+      <p class="muted small">Exports the files you loaded into the runner. ZIP keeps the folder structure; EXE exports only the selected executable.</p>
       <p class="muted small">Captures everything the running app wrote to its in-memory C:\ — useful for installers, save files, generated content. Won't include the read-only Wine system files.</p>
     </div>
   </section>
@@ -1460,7 +1465,8 @@
 </script>
 <script src="/handoff.js?v=1"></script>
 <script src="/pe-inspect.js?v=3"></script>
-<script src="/app.js?v=26"></script>
+<script src="/origin-tools.js?v=1"></script>
+<script src="/app.js?v=27"></script>
 <script>
 // Quick-launch: catalogue of hosted, license-clean apps.
 // dosPage = true  → the title has its own play page (DOSBox, or a native JS
